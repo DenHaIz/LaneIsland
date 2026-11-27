@@ -19,29 +19,32 @@ Origin Island показывает нативный плеер только дл
    и остров не гаснет. Аудиофокус не запрашивается, SkLane не прерывается.
 5. Тап по острову открывает SkLane.
 
-Уведомления не читаются и не изменяются, интернет не нужен.
+Из уведомлений берётся только обложка трека из карточки плеера. Интернет нужен только чтобы
+скачать обложку по ссылке, которую даёт сам плеер.
 
 ## Варианты сборки
 
-Код у всех один, отличается только имя пакета. Ставьте по одному и оставьте тот, при котором
-остров держится стабильно.
+Код у всех один, отличается только имя пакета. Origin Player пускает в остров только пакеты
+из белого списка, прошитого в системе. Для Spotify, JOOX и штатной музыки vivo он использует
+свои протоколы, поэтому нужен пакет, который он обслуживает через обычную медиа-сессию.
 
-| APK | Пакет | Заметки |
+| Вариант | Пакет | Для какой прошивки |
 |---|---|---|
-| `LaneIsland-joox` | `com.tencent.ibg.joox` | начните с него — для глобальной прошивки |
-| `LaneIsland-salt` | `com.salt.music` | |
-| `LaneIsland-hiby` | `com.hiby.music` | |
-| `LaneIsland-luna` | `com.luna.music` | китайская прошивка, крупный виджет |
+| `poweramp` | `com.maxmpz.audioplayer` | **OriginOS 7 Global** — проверено на vivo V2515, это APK из релиза |
+| `soundcloud` | `com.soundcloud.android` | Global, если уже стоит настоящий Poweramp (собирается из исходников) |
+| `luna` | `com.luna.music` | китайская OriginOS (собирается из исходников) |
 
-Если настоящее приложение с таким пакетом установлено (JOOX, Salt Player, HiBy, Luna), выберите
+Если настоящее приложение с таким пакетом установлено (Poweramp, SoundCloud, Luna), выберите
 другой вариант — два приложения с одним пакетом не уживаются.
 
 ## Установка
 
-1. Скачайте APK из [Releases](https://github.com/DenHaIz/LaneIsland/releases) и установите.
+1. Скачайте `LaneIsland-0.2.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
+   и установите. Настоящий Poweramp при этом должен быть удалён.
 2. Откройте LaneIsland и пройдите блок «Готовность»:
    - **Доступ к уведомлениям** — обязательно;
    - **Батарея без ограничений** — иначе остров пропадёт через пару минут;
+   - **История использования** — по желанию: тогда остров прячется, пока SkLane открыт на экране;
    - **Автозапуск** в «Фоновой работе» — чтобы мост поднимался после перезагрузки.
 3. Включите музыку в SkLane — плеер появится в острове.
 4. По желанию скройте уведомления SkLane (кнопка в «Совете»), чтобы в шторке не было двух плееров.
@@ -50,6 +53,7 @@ Origin Island показывает нативный плеер только дл
 
 - **Любой плеер** — зеркалить любое играющее приложение, а не только SkLane. Плееры, которые
   остров и так поддерживает (Spotify, Яндекс Музыка, Apple Music), пропускаются.
+- **Прятать на паузе** — через 5 секунд после паузы остров уходит, при продолжении возвращается.
 - **Удерживать остров** — беззвучный поток всё время воспроизведения. Если выключить, будут
   только короткие импульсы при старте (на части прошивок остров тогда пропадает).
 - **Прятать при звонке** — во время звонка и в режиме автомобиля плеер из острова убирается.
@@ -70,8 +74,9 @@ adb shell dumpsys audio
 adb logcat -s LaneIsland
 ```
 
-Если сессия и трек есть, а острова нет — значит, этот пакет не в белом списке вашей прошивки:
-попробуйте следующий вариант сборки.
+У сессии моста должно быть `flags=3`, а число `controllers` — больше двух: значит, Origin Player
+к ней подключился. Если сессия и трек есть, а Origin Player не подключается, этого пакета нет
+в белом списке вашей прошивки — попробуйте другой вариант сборки.
 
 ## Сборка
 
@@ -80,11 +85,11 @@ adb logcat -s LaneIsland
 
 ```powershell
 . .\env.ps1
-.\gradlew.bat testJooxDebugUnitTest lintJooxRelease dist
+.\gradlew.bat testPowerampDebugUnitTest lintPowerampRelease dist
 ```
 
 APK всех вариантов появятся в `dist/`. Скриншоты экрана без телефона:
-`.\gradlew.bat testJooxDebugUnitTest -Pscreenshots` → `app/build/outputs/roborazzi`.
+`.\gradlew.bat testPowerampDebugUnitTest -Pscreenshots` → `app/build/outputs/roborazzi`.
 
 ---
 
@@ -99,10 +104,11 @@ silent looping stream keeps the island alive while music plays; it doesn't take 
 so SkLane isn't interrupted.
 
 **Setup:**
-1. Install one of the APKs from Releases. Start with `joox`, and try the next one if the island
-   doesn't show up.
+1. Install `LaneIsland-0.2.apk` from Releases (global OriginOS 7; it uses Poweramp's package
+   name, so the real Poweramp must not be installed). Other variants build from source.
 2. In the app, grant notification access and unrestricted battery, and allow auto-start.
 3. Start music in SkLane.
 
 The app UI is in Russian or English, following the system language. The app has no internet
-access and doesn't read your notifications.
+access except to download cover art from the player's own links; from notifications it only
+takes the cover art of the player's card.

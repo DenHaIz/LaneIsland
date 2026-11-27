@@ -52,6 +52,22 @@ class LaneListener : NotificationListenerService() {
     @Volatile
     private var controller: MediaController? = null
     private var wasPlaying = false
+    private var wasVisible = false
+    /** Остров убран после паузы — вернётся, когда источник снова заиграет. */
+    private var pausedHidden = false
+    private var onScreen: SourceOnScreen? = null
+    /** Обложка для экрана приложения: живёт дольше сессии-зеркала, которую мы пересоздаём. */
+    private var lastUiArt: Bitmap? = null
+    private var artLoader = ArtLoader()
+    /** Для нового трека ждём скачанную обложку до [ART_WAIT_MS], чтобы остров сразу показал правильную. */
+    private var artWaitUrl: String? = null
+    private var artWaitUntil = 0L
+    private val syncLater = Runnable { sync() }
+
+    private val hideAfterPause = Runnable {
+        pausedHidden = true
+        sync()
+    }
     private val labels = HashMap<String, String>()
 
     private val sessions by lazy { getSystemService(MediaSessionManager::class.java) }
@@ -86,12 +102,15 @@ class LaneListener : NotificationListenerService() {
         super.onListenerConnected()
         // Повторное подключение того же экземпляра — сначала аккуратно сворачиваем прошлое.
         if (instance === this) teardown()
+        artLoader = ArtLoader()
         val t = HandlerThread("lane-bridge").also { it.start() }
         thread = t
         handler = Handler(t.looper)
         val executor = Executor { handler.post(it) }
-        mirror = MirrorSession(this, handler)
+        // Сессия-зеркало создаётся только когда остров действительно нужен.
+        mirror = null
         anchor = AudioAnchor(handler)
+        onScreen = SourceOnScreen(this, handler) { sync() }
         instance = this
 
         runCatching { sessions.addOnActiveSessionsChangedListener(sessionsListener, component, handler) }
@@ -152,12 +171,19 @@ class LaneListener : NotificationListenerService() {
         val c = controller
         val a = anchor
         val m = mirror
+        val o = onScreen
         controller = null
         anchor = null
         mirror = null
+        onScreen = null
         thread = null
         wasPlaying = false
+        wasVisible = false
+        pausedHidden = false
         h.removeCallbacks(watchdog)
+        h.removeCallbacks(hideAfterPause)
+        h.removeCallbacks(syncLater)
+        artLoader.shutdown()
         scope?.cancel()
         scope = null
         runCatching { sessions.removeOnActiveSessionsChangedListener(sessionsListener) }
@@ -167,6 +193,7 @@ class LaneListener : NotificationListenerService() {
         // сбрасываем состояние для экрана, чтобы запоздавшая публикация его не перезаписала.
         h.post {
             c?.unregisterCallback(callback)
+            o?.stop()
             a?.release()
             m?.release()
             BridgeState.update { BridgeStatus() }
@@ -192,13 +219,16 @@ class LaneListener : NotificationListenerService() {
         val next = chosen?.let { c -> active.firstOrNull { it.sessionToken == c.id } }
         if (next == null || quiet != null) {
             detach()
-            BridgeState.update { it.copy(mirroring = false, quiet = quiet, nowPlaying = null) }
+            BridgeState.update { it.copy(mirroring = false, quiet = quiet, hidden = null, nowPlaying = null) }
             return
         }
         if (next.sessionToken != controller?.sessionToken) {
             controller?.unregisterCallback(callback)
             controller = next
             wasPlaying = false
+            wasVisible = false
+            pausedHidden = false
+            handler.removeCallbacks(hideAfterPause)
             next.registerCallback(callback, handler)
             Log.i(LaneApp.TAG, "mirroring ${next.packageName}")
         }
@@ -210,39 +240,124 @@ class LaneListener : NotificationListenerService() {
     private fun sync() {
         if (instance !== this) return
         val c = controller ?: return
-        val m = mirror ?: return
+        val settings = LaneApp.prefs.current
         // Метаданные — один раз: каждое чтение заново распаковывает полноразмерную обложку.
         val meta = c.metadata
         val state = c.playbackState
-        m.source = c
-        m.syncMetadata(meta) { appIcon(c.packageName) }
-        m.syncState(state)
-        m.activate()
-
         // Нет состояния — не играет: иначе беззвучный поток крутился бы вечно.
         val playing = isPlaying(state)
+
+        // Пауза: через 5 секунд остров уходит, как у нативных плееров; заиграло — возвращается.
+        if (playing || !settings.hideOnPause) {
+            handler.removeCallbacks(hideAfterPause)
+            pausedHidden = false
+        } else if (!pausedHidden && !handler.hasCallbacks(hideAfterPause)) {
+            handler.postDelayed(hideAfterPause, HIDE_AFTER_PAUSE_MS)
+        }
+        // Пока плеер открыт на экране, остров ему не нужен — как у Яндекс Музыки.
+        val watcher = onScreen
+        watcher?.watch(c.packageName, enabled = !pausedHidden)
+        val sourceOnScreen = watcher?.onScreen == true
+        val visible = !pausedHidden && !sourceOnScreen
+
         val a = anchor
-        if (a != null) {
-            if (LaneApp.prefs.current.continuousAnchor) {
-                a.hold(playing)
-            } else {
-                a.hold(false)
-                if (playing && !wasPlaying) a.pulse()
+        val artUrl = ArtLoader.webUrl(meta?.getString(MediaMetadata.METADATA_KEY_ART_URI))
+            ?: ArtLoader.webUrl(meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI))
+            ?: ArtLoader.webUrl(meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_ICON_URI))
+        val webArt = artUrl?.let(artLoader::cached)
+        if (artUrl != null && webArt == null) artLoader.request(artUrl) { handler.post { sync() } }
+        val now = SystemClock.elapsedRealtime()
+        if (artUrl != artWaitUrl) {
+            artWaitUrl = artUrl
+            artWaitUntil = now + ART_WAIT_MS
+        }
+        val waitForArt = visible && artUrl != null && webArt == null && artLoader.isLoading(artUrl) &&
+            now < artWaitUntil && mirror?.shows(meta) != true
+        if (waitForArt) {
+            // Новый трек, обложка ещё качается — коротко ждём, чтобы не показывать заглушку.
+            handler.removeCallbacks(syncLater)
+            handler.postDelayed(syncLater, artWaitUntil - now)
+            return
+        }
+        if (visible) {
+            var m = mirror ?: MirrorSession(this, handler).also { mirror = it }
+            m.source = c
+            var change = m.syncMetadata(meta, webArt, { notificationArt(c, meta) }, { appIcon(c.packageName) })
+            if (change == MirrorSession.MetaChange.RealArt) {
+                // Заглушку Origin Player запоминает и настоящую обложку того же трека уже не
+                // перечитывает — пересоздаём сессию, и остров перерисуется с правильной картинкой.
+                m.release()
+                m = MirrorSession(this, handler).also { mirror = it }
+                m.source = c
+                m.syncMetadata(meta, webArt, { null }, { null })
+                change = MirrorSession.MetaChange.Track
             }
+            m.syncState(state)
+            m.activate()
+            if (a != null) {
+                if (settings.continuousAnchor) {
+                    a.hold(playing)
+                    // Новый трек или возобновление: источник заново запустил свой звук — перехватываем остров обратно.
+                    if (playing && (change == MirrorSession.MetaChange.Track || !(wasPlaying && wasVisible))) a.kick()
+                } else {
+                    a.hold(false)
+                    if (playing && !(wasPlaying && wasVisible)) a.pulse()
+                }
+            }
+            lastUiArt = m.uiArt ?: lastUiArt
+        } else {
+            // Остановленную сессию Origin Player держит пустой капсулой — поэтому зеркало
+            // уничтожаем целиком и создаём заново, когда остров снова понадобится.
+            a?.stop()
+            mirror?.release()
+            mirror = null
         }
         wasPlaying = playing
-        publish(c, meta, state, playing, m.uiArt)
+        wasVisible = visible
+        val hidden = when {
+            pausedHidden -> Hidden.Paused
+            sourceOnScreen -> Hidden.SourceOnScreen
+            else -> null
+        }
+        publish(c, meta, state, playing, lastUiArt, visible, hidden)
     }
+
+    /**
+     * Обложка из карточки плеера в шторке, если в сессии её ещё нет. Только когда карточка уже
+     * про этот же трек: сразу после переключения там ещё висит картинка прошлого.
+     */
+    private fun notificationArt(c: MediaController, meta: MediaMetadata?): Bitmap? = runCatching {
+        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: return@runCatching null
+        activeNotifications
+            .firstOrNull { it.packageName == c.packageName && it.notification.extras.containsKey(NotificationCompat.EXTRA_MEDIA_SESSION) }
+            ?.notification
+            ?.takeIf { it.extras.getCharSequence(NotificationCompat.EXTRA_TITLE)?.toString() == title }
+            ?.getLargeIcon()?.loadDrawable(this)?.toBitmap()
+    }.getOrNull()
 
     private fun detach() {
         controller?.unregisterCallback(callback)
         controller = null
         wasPlaying = false
+        wasVisible = false
+        pausedHidden = false
+        handler.removeCallbacks(hideAfterPause)
+        onScreen?.watch(null, enabled = false)
         anchor?.stop()
-        mirror?.stop()
+        mirror?.release()
+        mirror = null
+        lastUiArt = null
     }
 
-    private fun publish(c: MediaController, meta: MediaMetadata?, state: PlaybackState?, playing: Boolean, art: Bitmap?) {
+    private fun publish(
+        c: MediaController,
+        meta: MediaMetadata?,
+        state: PlaybackState?,
+        playing: Boolean,
+        art: Bitmap?,
+        visible: Boolean,
+        hidden: Hidden?,
+    ) {
         val pkg = c.packageName
         val label = labels.getOrPut(pkg) {
             runCatching { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
@@ -270,16 +385,20 @@ class LaneListener : NotificationListenerService() {
             // Прогресс бежит сам только при обычном воспроизведении: буферизация и перемотка его не двигают.
             speed = if (state?.state == PlaybackState.STATE_PLAYING) state.playbackSpeed else 0f,
         )
-        BridgeState.update { it.copy(mirroring = true, nowPlaying = now) }
+        BridgeState.update { it.copy(mirroring = visible, hidden = hidden, nowPlaying = now) }
     }
 
     private fun appIcon(pkg: String): Bitmap? = runCatching {
         packageManager.getApplicationIcon(pkg).toBitmap(width = 256, height = 256)
     }.getOrNull()
 
-    /** Кнопки управления на экране приложения. */
-    fun control(action: (MediaController.TransportControls) -> Unit) {
-        handler.post { controller?.transportControls?.let(action) }
+    /** Кнопки на экране приложения — тоже медиа-клавишами, как и команды из острова. */
+    fun pressKey(keyCode: Int) {
+        handler.post {
+            val c = controller ?: return@post
+            c.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            c.dispatchMediaButtonEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+        }
     }
 
     /** Кнопка гарнитуры: в источник, а если его сейчас нет — напрямую в SkLane. */
@@ -310,6 +429,8 @@ class LaneListener : NotificationListenerService() {
 
     companion object {
         private const val WATCHDOG_MS = 10_000L
+        private const val HIDE_AFTER_PAUSE_MS = 5_000L
+        private const val ART_WAIT_MS = 1_200L
 
         /** Эти плееры остров и так показывает сам — второй, наш, был бы дублем. */
         private val NATIVE_PLAYERS = setOf(

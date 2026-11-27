@@ -17,6 +17,8 @@ data class Settings(
     val continuousAnchor: Boolean = true,
     /** Не показывать плеер в острове во время звонка и в режиме автомобиля. */
     val quietInCalls: Boolean = true,
+    /** Через 5 секунд после паузы остров уходит, как у Spotify и Яндекс Музыки. */
+    val hideOnPause: Boolean = true,
 )
 
 /** Настройки в SharedPreferences: их мало, а читать их нужно синхронно из сервисов. */
@@ -33,6 +35,7 @@ class Prefs(context: Context) {
             .putBoolean(KEY_ANY, next.anyPlayer)
             .putBoolean(KEY_CONTINUOUS, next.continuousAnchor)
             .putBoolean(KEY_QUIET, next.quietInCalls)
+            .putBoolean(KEY_HIDE_ON_PAUSE, next.hideOnPause)
             .apply()
         state.value = next
     }
@@ -41,11 +44,13 @@ class Prefs(context: Context) {
         anyPlayer = sp.getBoolean(KEY_ANY, false),
         continuousAnchor = sp.getBoolean(KEY_CONTINUOUS, true),
         quietInCalls = sp.getBoolean(KEY_QUIET, true),
+        hideOnPause = sp.getBoolean(KEY_HIDE_ON_PAUSE, true),
     )
 
     private companion object {
         const val KEY_ANY = "any_player"
         const val KEY_CONTINUOUS = "continuous_anchor"
         const val KEY_QUIET = "quiet_in_calls"
+        const val KEY_HIDE_ON_PAUSE = "hide_on_pause"
     }
 }

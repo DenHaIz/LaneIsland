@@ -35,12 +35,16 @@ data class NowPlaying(
 
 enum class Quiet { Call, Car }
 
+/** Почему остров сейчас спрятан, хотя плеер есть. */
+enum class Hidden { Paused, SourceOnScreen }
+
 @Immutable
 data class BridgeStatus(
     val listenerConnected: Boolean = false,
     /** Наша сессия активна и видна системе. */
     val mirroring: Boolean = false,
     val quiet: Quiet? = null,
+    val hidden: Hidden? = null,
     val nowPlaying: NowPlaying? = null,
 )
 

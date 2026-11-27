@@ -30,7 +30,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Снимки экрана на JVM (без телефона). Запуск: gradlew testJooxDebugUnitTest -Pscreenshots
+ * Снимки экрана на JVM (без телефона). Запуск: gradlew testPowerampDebugUnitTest -Pscreenshots
  * Картинки — в app/build/outputs/roborazzi.
  */
 @RunWith(AndroidJUnit4::class)

@@ -1,6 +1,7 @@
 package com.laneisland.bridge
 
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -11,7 +12,9 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.Handler
+import android.util.Log
 import android.view.KeyEvent
+import com.laneisland.LaneApp
 
 /**
  * Наша собственная MediaSession — её OriginOS и рисует нативным плеером в острове.
@@ -23,14 +26,13 @@ class MirrorSession(context: Context, handler: Handler) {
     private val session = MediaSession(context, TAG).apply {
         // Метка «это зеркало»: другой экземпляр моста (другая сборка) не должен зеркалить нас.
         setExtras(Bundle().apply { putBoolean(EXTRA_MIRROR, true) })
+        // Флаги для системы давно ничего не значат, но Origin Player на них смотрит: у всех
+        // настоящих плееров они стоят (flags=3 в dumpsys), а сессию без них он игнорирует.
+        @Suppress("DEPRECATION")
+        setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS)
     }
 
-    private val buttonReceiver = PendingIntent.getBroadcast(
-        context,
-        0,
-        Intent(Intent.ACTION_MEDIA_BUTTON).setClass(context, MediaButtonReceiver::class.java),
-        PendingIntent.FLAG_IMMUTABLE,
-    )
+    private val buttonReceiver = ComponentName(context, MediaButtonReceiver::class.java)
     private var buttonReceiverSet = false
 
     /** Сессия плеера-источника, команды уходят в неё. */
@@ -38,6 +40,9 @@ class MirrorSession(context: Context, handler: Handler) {
     var source: MediaController? = null
 
     private var lastTrack: TrackKey? = null
+    private var titleBump = false
+    /** Насколько надёжна обложка в острове: 0 — значок плеера … 3 — скачанная по ссылке. */
+    private var artRank = 0
     private var lastState: PlaybackState? = null
 
     /** Уменьшенная обложка текущего трека для экрана приложения. */
@@ -57,13 +62,27 @@ class MirrorSession(context: Context, handler: Handler) {
         )
     }
 
+    /** Показывает ли остров сейчас этот трек (по названию и исполнителю). */
+    fun shows(meta: MediaMetadata?): Boolean =
+        lastTrack?.texts?.take(2) == TEXT_KEYS.take(2).map { meta?.getText(it)?.toString() }
+
     /**
      * Копирует метаданные источника. Ничего не отправляет, если трек не изменился.
-     * [fallbackArt] — значок приложения, когда у трека нет обложки вовсе.
-     * Возвращает `true`, если метаданные обновились.
+     * [webArt] — обложка, скачанная по ссылке из метаданных: она точнее всего, плеер иногда
+     * кладёт в сессию свой логотип вместо картинки;
+     * [extraArt] — обложка из другого места (карточка плеера в уведомлении), если в сессии её нет;
+     * [fallbackArt] — значок приложения, когда обложки нет нигде.
      */
-    fun syncMetadata(meta: MediaMetadata?, fallbackArt: () -> Bitmap?): Boolean {
-        val rawArt = meta?.let { m -> ART_KEYS.firstNotNullOfOrNull { m.getBitmap(it) } }
+    fun syncMetadata(meta: MediaMetadata?, webArt: Bitmap?, extraArt: () -> Bitmap?, fallbackArt: () -> Bitmap?): MetaChange {
+        val sessionArt = meta?.let { m -> ART_KEYS.firstNotNullOfOrNull { m.getBitmap(it) } }
+        val extra = if (webArt == null && sessionArt == null) extraArt() else null
+        val rawArt = webArt ?: sessionArt ?: extra
+        val rank = when {
+            webArt != null -> 3
+            sessionArt != null -> 2
+            extra != null -> 1
+            else -> 0
+        }
         val art = rawArt?.let(Artwork::software)
         val key = TrackKey(
             texts = TEXT_KEYS.map { meta?.getText(it)?.toString() },
@@ -71,12 +90,25 @@ class MirrorSession(context: Context, handler: Handler) {
             ratings = RATING_KEYS.map { meta?.getRating(it)?.toString() },
             art = art?.let(Artwork::fingerprint),
         )
-        if (key == lastTrack) return false
+        if (key == lastTrack) return MetaChange.None
+        val sameTrack = lastTrack?.let { it.texts == key.texts && it.longs == key.longs } == true
+        val previousRank = artRank
+        artRank = rank
         lastTrack = key
+        // Плеер часто присылает настоящую обложку на пару секунд позже названия. Origin Player
+        // обновление картинки без смены названия не перерисовывает — поэтому для него название
+        // чуть-чуть меняется: невидимый символ в конце то появляется, то исчезает.
+        titleBump = if (sameTrack) !titleBump else false
+        Log.i(
+            LaneApp.TAG,
+            "track: keys=${meta?.keySet()} rank=$rank sessionArt=${sessionArt?.let { "${it.width}x${it.height}" }} " +
+                "artUri=${meta?.getString(MediaMetadata.METADATA_KEY_ART_URI) ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ART_URI)}",
+        )
 
         val builder = MediaMetadata.Builder()
         if (meta != null) {
             TEXT_KEYS.forEach { k -> meta.getText(k)?.let { builder.putText(k, it) } }
+            if (titleBump) meta.getText(MediaMetadata.METADATA_KEY_TITLE)?.let { builder.putText(MediaMetadata.METADATA_KEY_TITLE, "$it​") }
             LONG_KEYS.forEach { k -> if (meta.containsKey(k)) builder.putLong(k, meta.getLong(k)) }
             RATING_KEYS.forEach { k -> meta.getRating(k)?.let { builder.putRating(k, it) } }
         }
@@ -89,7 +121,11 @@ class MirrorSession(context: Context, handler: Handler) {
         }
         uiArt = cover?.let { Artwork.fit(it, Artwork.UI_MAX) }
         session.setMetadata(builder.build())
-        return true
+        return when {
+            !sameTrack -> MetaChange.Track
+            rank > previousRank -> MetaChange.RealArt
+            else -> MetaChange.Art
+        }
     }
 
     /**
@@ -119,10 +155,9 @@ class MirrorSession(context: Context, handler: Handler) {
 
     fun activate() {
         // У всех настоящих плееров есть media button receiver; без него OriginPlayer сессию не подхватывает.
-        // Именно PendingIntent-вариант: с ним OriginPlayer проверен в деле.
+        // Как у них — компонентом, а не PendingIntent.
         if (!buttonReceiverSet) {
-            @Suppress("DEPRECATION")
-            session.setMediaButtonReceiver(buttonReceiver)
+            session.setMediaButtonBroadcastReceiver(buttonReceiver)
             buttonReceiverSet = true
         }
         if (!session.isActive) session.isActive = true
@@ -138,13 +173,12 @@ class MirrorSession(context: Context, handler: Handler) {
         session.setPlaybackState(PlaybackState.Builder().setState(PlaybackState.STATE_STOPPED, 0, 0f).build())
         session.setMetadata(null)
         // Пока зеркала нет, кнопки гарнитуры должны снова идти в сам плеер, а не к нам.
-        @Suppress("DEPRECATION")
-        session.setMediaButtonReceiver(null)
+        session.setMediaButtonBroadcastReceiver(null)
         buttonReceiverSet = false
         session.isActive = false
         lastTrack = null
         lastState = null
-        uiArt = null
+        // uiArt оставляем: экран приложения показывает обложку и пока остров спрятан.
     }
 
     fun release() {
@@ -152,18 +186,30 @@ class MirrorSession(context: Context, handler: Handler) {
         session.release()
     }
 
-    /** Все команды из острова, экрана блокировки и гарнитуры — в источник. */
+    /**
+     * Все команды из острова, экрана блокировки и гарнитуры — в источник. Основные кнопки уходят
+     * нажатием медиа-клавиши: плееры на media3 (SkLane в их числе) команды transportControls от
+     * посторонних приложений молча игнорируют, а медиа-клавиши обрабатывают всегда.
+     */
     private inner class Forwarder : MediaSession.Callback() {
         private val controls get() = source?.transportControls
 
-        override fun onPlay() { controls?.play() }
-        override fun onPause() { controls?.pause() }
-        override fun onStop() { controls?.stop() }
-        override fun onSkipToNext() { controls?.skipToNext() }
-        override fun onSkipToPrevious() { controls?.skipToPrevious() }
+        private fun press(keyCode: Int, fallback: (MediaController.TransportControls) -> Unit) {
+            val src = source ?: return
+            val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+            val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
+            val handled = runCatching { src.dispatchMediaButtonEvent(down) && src.dispatchMediaButtonEvent(up) }.getOrDefault(false)
+            if (!handled) runCatching { fallback(src.transportControls) }
+        }
+
+        override fun onPlay() = press(KeyEvent.KEYCODE_MEDIA_PLAY) { it.play() }
+        override fun onPause() = press(KeyEvent.KEYCODE_MEDIA_PAUSE) { it.pause() }
+        override fun onStop() = press(KeyEvent.KEYCODE_MEDIA_STOP) { it.stop() }
+        override fun onSkipToNext() = press(KeyEvent.KEYCODE_MEDIA_NEXT) { it.skipToNext() }
+        override fun onSkipToPrevious() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS) { it.skipToPrevious() }
+        override fun onFastForward() = press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { it.fastForward() }
+        override fun onRewind() = press(KeyEvent.KEYCODE_MEDIA_REWIND) { it.rewind() }
         override fun onSeekTo(pos: Long) { controls?.seekTo(pos) }
-        override fun onFastForward() { controls?.fastForward() }
-        override fun onRewind() { controls?.rewind() }
         override fun onSetRating(rating: Rating) { controls?.setRating(rating) }
         override fun onSetPlaybackSpeed(speed: Float) { controls?.setPlaybackSpeed(speed) }
         override fun onSkipToQueueItem(id: Long) { controls?.skipToQueueItem(id) }
@@ -176,6 +222,9 @@ class MirrorSession(context: Context, handler: Handler) {
             return if (event != null) src.dispatchMediaButtonEvent(event) else super.onMediaButtonEvent(mediaButtonIntent)
         }
     }
+
+    /** [RealArt] — вместо заглушки пришла настоящая обложка того же трека. */
+    enum class MetaChange { None, Art, RealArt, Track }
 
     private data class TrackKey(
         val texts: List<String?>,

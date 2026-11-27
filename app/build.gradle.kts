@@ -3,7 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "0.1"
+val appVersionName = "0.2"
 
 android {
     namespace = "com.laneisland"
@@ -12,7 +12,7 @@ android {
     defaultConfig {
         minSdk = 34
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = appVersionName
     }
 
@@ -20,18 +20,18 @@ android {
     // поэтому мост ставится под именем пакета одного из них. Код у всех вариантов один.
     flavorDimensions += "identity"
     productFlavors {
-        create("joox") {
+        // OriginOS 7 Global: пакет из белого списка Origin Player, который он обслуживает через
+        // обычную медиа-сессию. Проверено на vivo V2515 — полный нативный плеер в острове.
+        create("poweramp") {
             dimension = "identity"
-            applicationId = "com.tencent.ibg.joox"
+            applicationId = "com.maxmpz.audioplayer"
         }
-        create("salt") {
+        // Запасной вариант для Global, если на телефоне уже стоит настоящий Poweramp.
+        create("soundcloud") {
             dimension = "identity"
-            applicationId = "com.salt.music"
+            applicationId = "com.soundcloud.android"
         }
-        create("hiby") {
-            dimension = "identity"
-            applicationId = "com.hiby.music"
-        }
+        // Китайская OriginOS: Luna из её белого списка.
         create("luna") {
             dimension = "identity"
             applicationId = "com.luna.music"
@@ -60,7 +60,7 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all { test ->
-            // Скриншоты экрана (Robolectric) — только по запросу: gradlew testJooxDebugUnitTest -Pscreenshots
+            // Скриншоты экрана (Robolectric) — только по запросу: gradlew testPowerampDebugUnitTest -Pscreenshots
             if (project.hasProperty("screenshots")) {
                 test.systemProperty("roborazzi.test.record", "true")
                 test.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
@@ -102,7 +102,7 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
-// Все release-APK в dist/ с понятными именами: LaneIsland-joox-1.0.apk и т.д.
+// Все release-APK в dist/ с понятными именами: LaneIsland-poweramp-0.2.apk и т.д.
 tasks.register<Copy>("dist") {
     dependsOn("assembleRelease")
     from(layout.buildDirectory.dir("outputs/apk")) {

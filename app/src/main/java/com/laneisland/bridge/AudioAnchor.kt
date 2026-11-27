@@ -23,6 +23,12 @@ class AudioAnchor(private val handler: Handler) {
 
     private val releaseIdle = Runnable { releaseTrack() }
     private val endPulse = Runnable { if (!holding) pauseTrack() }
+    private val kickPlay = Runnable { if (holding) play() }
+    private val kickPause = Runnable {
+        if (!holding) return@Runnable
+        track?.let { t -> runCatching { if (t.playState == AudioTrack.PLAYSTATE_PLAYING) t.pause() } }
+        handler.postDelayed(kickPlay, KICK_GAP_MS)
+    }
     private val secondPulse = Runnable {
         if (!holding) {
             play()
@@ -55,6 +61,18 @@ class AudioAnchor(private val handler: Handler) {
         play()
     }
 
+    /**
+     * Перезапустить тишину чуть позже: когда источник сам заново начинает играть (смена трека),
+     * Origin Player переключается на него — и, раз источник не из белого списка, остров гаснет.
+     * Свежий старт нашего трека после этого возвращает остров мосту.
+     */
+    fun kick() {
+        if (!holding) return
+        handler.removeCallbacks(kickPause)
+        handler.removeCallbacks(kickPlay)
+        handler.postDelayed(kickPause, KICK_DELAY_MS)
+    }
+
     /** Остановить всё сразу: и удержание, и запланированные импульсы (звонок, плеер закрылся). */
     fun stop() {
         holding = false
@@ -85,6 +103,8 @@ class AudioAnchor(private val handler: Handler) {
     private fun cancelPulses() {
         handler.removeCallbacks(endPulse)
         handler.removeCallbacks(secondPulse)
+        handler.removeCallbacks(kickPause)
+        handler.removeCallbacks(kickPlay)
     }
 
     private fun play() {
@@ -144,5 +164,7 @@ class AudioAnchor(private val handler: Handler) {
         const val PULSE_GAP_MS = 2_500L
         const val IDLE_RELEASE_MS = 30_000L
         const val RETRY_MS = 2_000L
+        const val KICK_DELAY_MS = 700L
+        const val KICK_GAP_MS = 150L
     }
 }

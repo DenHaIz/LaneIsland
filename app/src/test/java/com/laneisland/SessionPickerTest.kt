@@ -10,7 +10,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionPickerTest {
-    private val own = "com.tencent.ibg.joox"
+    private val own = "com.maxmpz.audioplayer"
     private val lane = "com.skiy.lane"
     private val onlyLane: (String) -> Boolean = { it == lane }
     private val any: (String) -> Boolean = { true }

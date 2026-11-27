@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Логотип: чёрная пилюля Origin Island, слева «обложка», справа эквалайзер. -->
+<!-- Логотип в тонах Lane: чёрная пилюля Origin Island с серой кромкой, белые «обложка» и эквалайзер. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -7,11 +7,11 @@
     android:viewportHeight="108">
     <path
         android:fillColor="#0A0A0E"
-        android:strokeColor="#33FFFFFF"
-        android:strokeWidth="0.75"
+        android:strokeColor="#8C8C8C"
+        android:strokeWidth="1.5"
         android:pathData="M32,44 H76 A10,10 0 0 1 86,54 V54 A10,10 0 0 1 76,64 H32 A10,10 0 0 1 22,54 V54 A10,10 0 0 1 32,44 Z" />
     <path
-        android:fillColor="#2EC5FF"
+        android:fillColor="#FFFFFF"
         android:pathData="M27.5,54 A5.5,5.5 0 1 0 38.5,54 A5.5,5.5 0 1 0 27.5,54 Z" />
     <path
         android:fillColor="#FFFFFF"

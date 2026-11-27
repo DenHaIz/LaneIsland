@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,8 +40,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laneisland.LaneApp
 import com.laneisland.bridge.BridgeState
 import com.laneisland.bridge.BridgeStatus
+import com.laneisland.bridge.Hidden
 import com.laneisland.bridge.LaneListener
 import com.laneisland.bridge.Quiet
+import com.laneisland.bridge.SourceOnScreen
 import com.laneisland.keepalive.Rebind
 import com.laneisland.ui.components.AmbientBackground
 import com.laneisland.ui.components.Readiness
@@ -120,7 +123,7 @@ fun HomeScreen() {
                             status = if (checks.listenerAccess) {
                                 tr("Есть — видим сессию плеера", "Granted — the player's session is visible")
                             } else {
-                                tr("Нужен, чтобы видеть плеер. Уведомления не читаются", "Needed to see the player. Notifications aren't read")
+                                tr("Нужен, чтобы видеть плеер и брать обложку из его карточки", "Needed to see the player and take the cover from its card")
                             },
                             readiness = if (checks.listenerAccess) Readiness.Ok else Readiness.Needed,
                             action = tr("Выдать", "Grant"),
@@ -136,6 +139,17 @@ fun HomeScreen() {
                             readiness = if (checks.battery) Readiness.Ok else Readiness.Needed,
                             action = tr("Снять", "Allow"),
                             onAction = { Checks.openBattery(context) },
+                        )
+                        StatusRow(
+                            title = tr("История использования", "Usage access"),
+                            status = if (checks.usageAccess) {
+                                tr("Остров прячется, пока SkLane открыт", "The island hides while SkLane is open")
+                            } else {
+                                tr("Чтобы остров прятался, пока SkLane открыт", "So the island hides while SkLane is open")
+                            },
+                            readiness = if (checks.usageAccess) Readiness.Ok else Readiness.Optional,
+                            action = tr("Выдать", "Grant"),
+                            onAction = { Checks.openUsageAccess(context) },
                         )
                         StatusRow(
                             title = tr("Автозапуск", "Auto-start"),
@@ -169,6 +183,16 @@ fun HomeScreen() {
                             },
                             checked = settings.anyPlayer,
                             onChange = { on -> LaneApp.prefs.update { it.copy(anyPlayer = on) } },
+                        )
+                        ToggleRow(
+                            title = tr("Прятать на паузе", "Hide when paused"),
+                            status = if (settings.hideOnPause) {
+                                tr("Через 5 секунд после паузы", "5 seconds after pausing")
+                            } else {
+                                tr("Остров остаётся и на паузе", "The island stays while paused")
+                            },
+                            checked = settings.hideOnPause,
+                            onChange = { on -> LaneApp.prefs.update { it.copy(hideOnPause = on) } },
                         )
                         ToggleRow(
                             title = tr("Удерживать остров", "Keep the island"),
@@ -222,6 +246,8 @@ private fun caption(status: BridgeStatus, access: Boolean, anyPlayer: Boolean): 
         !status.listenerConnected -> tr("Подключаемся к системе…", "Connecting to the system…")
         status.quiet == Quiet.Call -> tr("Пауза на время звонка", "Paused during the call")
         status.quiet == Quiet.Car -> tr("Пауза: режим автомобиля", "Paused: car mode")
+        now != null && status.hidden == Hidden.Paused -> tr("На паузе — остров убран до продолжения", "Paused — the island is back when music resumes")
+        now != null && status.hidden == Hidden.SourceOnScreen -> tr("${now.appLabel} открыт — остров спрятан", "${now.appLabel} is open — the island is hidden")
         now != null -> tr("Сейчас в острове: ${now.appLabel}. Нажмите на пилюлю", "In the island now: ${now.appLabel}. Tap the pill")
         anyPlayer -> tr("Включите музыку в любом плеере", "Start music in any player")
         else -> tr("Включите музыку в SkLane", "Start music in SkLane")
@@ -231,19 +257,20 @@ private fun caption(status: BridgeStatus, access: Boolean, anyPlayer: Boolean): 
 private fun sendCommand(command: Command, status: BridgeStatus) {
     val listener = LaneListener.instance ?: return
     val playing = status.nowPlaying?.playing == true
-    listener.control { controls ->
+    listener.pressKey(
         when (command) {
-            Command.PlayPause -> if (playing) controls.pause() else controls.play()
-            Command.Next -> controls.skipToNext()
-            Command.Prev -> controls.skipToPrevious()
-        }
-    }
+            Command.PlayPause -> if (playing) KeyEvent.KEYCODE_MEDIA_PAUSE else KeyEvent.KEYCODE_MEDIA_PLAY
+            Command.Next -> KeyEvent.KEYCODE_MEDIA_NEXT
+            Command.Prev -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+        },
+    )
 }
 
 /** Проверки и переходы в системные настройки. */
 private data class Checks(
     val listenerAccess: Boolean,
     val battery: Boolean,
+    val usageAccess: Boolean,
     val sourceInstalled: Boolean,
     val version: String,
 ) {
@@ -253,6 +280,7 @@ private data class Checks(
             return Checks(
                 listenerAccess = Rebind.hasAccess(context),
                 battery = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
+                usageAccess = SourceOnScreen.hasAccess(context),
                 sourceInstalled = runCatching { pm.getPackageInfo(LaneApp.SOURCE_PACKAGE, 0) }.isSuccess,
                 version = runCatching { pm.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "",
             )
@@ -283,6 +311,12 @@ private data class Checks(
                 Intent().setComponent(ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager")),
             )
             if (screens.none { start(context, it) }) openAppDetails(context)
+        }
+
+        /** Сразу на страницу приложения в «Доступе к истории использования», если прошивка умеет. */
+        fun openUsageAccess(context: Context) {
+            val direct = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, "package:${context.packageName}".toUri())
+            if (!start(context, direct)) start(context, Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
 
         fun openSourceNotifications(context: Context) {

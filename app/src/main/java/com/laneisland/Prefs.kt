@@ -1,0 +1,51 @@
+package com.laneisland
+
+import android.content.Context
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+@Immutable
+data class Settings(
+    /** `false` — в остров попадает только SkLane; `true` — любой плеер с активной сессией. */
+    val anyPlayer: Boolean = false,
+    /**
+     * Беззвучный трек держится всё время, пока источник играет. Без него остров на части прошивок
+     * появляется и сразу гаснет. Выключено — короткие импульсы только при старте воспроизведения.
+     */
+    val continuousAnchor: Boolean = true,
+    /** Не показывать плеер в острове во время звонка и в режиме автомобиля. */
+    val quietInCalls: Boolean = true,
+)
+
+/** Настройки в SharedPreferences: их мало, а читать их нужно синхронно из сервисов. */
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("lane", Context.MODE_PRIVATE)
+    private val state = MutableStateFlow(read())
+
+    val settings: StateFlow<Settings> = state.asStateFlow()
+    val current: Settings get() = state.value
+
+    fun update(transform: (Settings) -> Settings) {
+        val next = transform(state.value)
+        sp.edit()
+            .putBoolean(KEY_ANY, next.anyPlayer)
+            .putBoolean(KEY_CONTINUOUS, next.continuousAnchor)
+            .putBoolean(KEY_QUIET, next.quietInCalls)
+            .apply()
+        state.value = next
+    }
+
+    private fun read() = Settings(
+        anyPlayer = sp.getBoolean(KEY_ANY, false),
+        continuousAnchor = sp.getBoolean(KEY_CONTINUOUS, true),
+        quietInCalls = sp.getBoolean(KEY_QUIET, true),
+    )
+
+    private companion object {
+        const val KEY_ANY = "any_player"
+        const val KEY_CONTINUOUS = "continuous_anchor"
+        const val KEY_QUIET = "quiet_in_calls"
+    }
+}

@@ -21,7 +21,7 @@ import com.laneisland.LaneApp
  * Всё содержимое берётся у сессии источника, все команды уходят обратно в источник.
  * Работает целиком на потоке моста ([handler]).
  */
-class MirrorSession(context: Context, handler: Handler) {
+class MirrorSession(context: Context, private val handler: Handler) {
 
     private val session = MediaSession(context, TAG).apply {
         // Метка «это зеркало»: другой экземпляр моста (другая сборка) не должен зеркалить нас.
@@ -35,10 +35,14 @@ class MirrorSession(context: Context, handler: Handler) {
     private val buttonReceiver = ComponentName(context, MediaButtonReceiver::class.java)
     private var buttonReceiverSet = false
 
+    /** Пользователь нажал что-то в острове (для таймера сворачивания). */
+    var onCommand: (() -> Unit)? = null
+
     /** Сессия плеера-источника, команды уходят в неё. */
     @Volatile
     var source: MediaController? = null
 
+    private val seeker = SeekByKeys(handler)
     private var lastTrack: TrackKey? = null
     private var titleBump = false
     /** Насколько надёжна обложка в острове: 0 — значок плеера … 3 — скачанная по ссылке. */
@@ -182,6 +186,7 @@ class MirrorSession(context: Context, handler: Handler) {
     }
 
     fun release() {
+        seeker.cancel()
         stop()
         session.release()
     }
@@ -195,6 +200,7 @@ class MirrorSession(context: Context, handler: Handler) {
         private val controls get() = source?.transportControls
 
         private fun press(keyCode: Int, fallback: (MediaController.TransportControls) -> Unit) {
+            onCommand?.invoke()
             val src = source ?: return
             val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
             val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
@@ -209,7 +215,14 @@ class MirrorSession(context: Context, handler: Handler) {
         override fun onSkipToPrevious() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS) { it.skipToPrevious() }
         override fun onFastForward() = press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { it.fastForward() }
         override fun onRewind() = press(KeyEvent.KEYCODE_MEDIA_REWIND) { it.rewind() }
-        override fun onSeekTo(pos: Long) { controls?.seekTo(pos) }
+        override fun onSeekTo(pos: Long) {
+            onCommand?.invoke()
+            val src = source ?: return
+            runCatching { src.transportControls.seekTo(pos) }
+            // SkLane (media3) не принимает seekTo от посторонних — проверяем и, если позиция не
+            // сдвинулась, добираем разницу медиа-клавишами перемотки.
+            seeker.seek(src, pos)
+        }
         override fun onSetRating(rating: Rating) { controls?.setRating(rating) }
         override fun onSetPlaybackSpeed(speed: Float) { controls?.setPlaybackSpeed(speed) }
         override fun onSkipToQueueItem(id: Long) { controls?.skipToQueueItem(id) }

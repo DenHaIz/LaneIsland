@@ -39,7 +39,7 @@ Origin Island показывает нативный плеер только дл
 
 ## Установка
 
-1. Скачайте `LaneIsland-0.2.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
+1. Скачайте `LaneIsland-0.3.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
    и установите. Настоящий Poweramp при этом должен быть удалён.
 2. Откройте LaneIsland и пройдите блок «Готовность»:
    - **Доступ к уведомлениям** — обязательно;
@@ -54,6 +54,8 @@ Origin Island показывает нативный плеер только дл
 - **Любой плеер** — зеркалить любое играющее приложение, а не только SkLane. Плееры, которые
   остров и так поддерживает (Spotify, Яндекс Музыка, Apple Music), пропускаются.
 - **Прятать на паузе** — через 5 секунд после паузы остров уходит, при продолжении возвращается.
+- **Сворачивать плеер** — раскрытый плеер сам сворачивается в капсулу через 10, 20 или 30 секунд
+  без нажатий (или никогда).
 - **Удерживать остров** — беззвучный поток всё время воспроизведения. Если выключить, будут
   только короткие импульсы при старте (на части прошивок остров тогда пропадает).
 - **Прятать при звонке** — во время звонка и в режиме автомобиля плеер из острова убирается.
@@ -104,7 +106,7 @@ silent looping stream keeps the island alive while music plays; it doesn't take 
 so SkLane isn't interrupted.
 
 **Setup:**
-1. Install `LaneIsland-0.2.apk` from Releases (global OriginOS 7; it uses Poweramp's package
+1. Install `LaneIsland-0.3.apk` from Releases (global OriginOS 7; it uses Poweramp's package
    name, so the real Poweramp must not be installed). Other variants build from source.
 2. In the app, grant notification access and unrestricted battery, and allow auto-start.
 3. Start music in SkLane.

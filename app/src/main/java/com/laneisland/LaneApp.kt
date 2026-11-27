@@ -16,5 +16,9 @@ class LaneApp : Application() {
 
         lateinit var prefs: Prefs
             private set
+
+        /** Экран LaneIsland открыт: пока владелец сессии на экране, Origin Player остров прячет. */
+        @Volatile
+        var uiForeground = false
     }
 }

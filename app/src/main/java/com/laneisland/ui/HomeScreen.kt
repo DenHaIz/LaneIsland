@@ -41,11 +41,13 @@ import com.laneisland.LaneApp
 import com.laneisland.bridge.BridgeState
 import com.laneisland.bridge.BridgeStatus
 import com.laneisland.bridge.Hidden
+import com.laneisland.bridge.IslandExpandWatcher
 import com.laneisland.bridge.LaneListener
 import com.laneisland.bridge.Quiet
 import com.laneisland.bridge.SourceOnScreen
 import com.laneisland.keepalive.Rebind
 import com.laneisland.ui.components.AmbientBackground
+import com.laneisland.ui.components.ChoiceRow
 import com.laneisland.ui.components.Readiness
 import com.laneisland.ui.components.SectionCard
 import com.laneisland.ui.components.StatusRow
@@ -194,6 +196,17 @@ fun HomeScreen() {
                             checked = settings.hideOnPause,
                             onChange = { on -> LaneApp.prefs.update { it.copy(hideOnPause = on) } },
                         )
+                        ChoiceRow(
+                            title = tr("Сворачивать плеер", "Collapse the player"),
+                            status = when {
+                                !checks.expandWatch -> tr("Недоступно на этой прошивке", "Not available on this firmware")
+                                settings.collapseAfterSec == 0 -> tr("Раскрытый плеер остаётся, пока его не свернёте", "The expanded player stays until you collapse it")
+                                else -> tr("Через ${settings.collapseAfterSec} с без нажатий", "After ${settings.collapseAfterSec} s without taps")
+                            },
+                            options = listOf(10 to tr("10 с", "10 s"), 20 to tr("20 с", "20 s"), 30 to tr("30 с", "30 s"), 0 to tr("Нет", "Off")),
+                            selected = settings.collapseAfterSec,
+                            onSelect = { sec -> LaneApp.prefs.update { it.copy(collapseAfterSec = sec) } },
+                        )
                         ToggleRow(
                             title = tr("Удерживать остров", "Keep the island"),
                             status = if (settings.continuousAnchor) {
@@ -271,6 +284,7 @@ private data class Checks(
     val listenerAccess: Boolean,
     val battery: Boolean,
     val usageAccess: Boolean,
+    val expandWatch: Boolean,
     val sourceInstalled: Boolean,
     val version: String,
 ) {
@@ -281,6 +295,7 @@ private data class Checks(
                 listenerAccess = Rebind.hasAccess(context),
                 battery = context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName),
                 usageAccess = SourceOnScreen.hasAccess(context),
+                expandWatch = IslandExpandWatcher.readable(context),
                 sourceInstalled = runCatching { pm.getPackageInfo(LaneApp.SOURCE_PACKAGE, 0) }.isSuccess,
                 version = runCatching { pm.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "",
             )

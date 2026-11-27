@@ -3,6 +3,7 @@ package com.laneisland.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -131,6 +132,41 @@ fun ToggleRow(title: String, status: String, checked: Boolean, onChange: (Boolea
                     }
                     .background(Color.White, CircleShape),
             )
+        }
+    }
+}
+
+/** Строка с выбором одного из вариантов: «пилюли» в ряд, выбранная подсвечена акцентом. */
+@Composable
+fun <T> ChoiceRow(title: String, status: String, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit) {
+    val colors = LaneTheme.colors
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(10.dp).background(colors.accent, Shapes.Pill))
+            Spacer(Modifier.size(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium.balanced(), color = colors.textPrimary, maxLines = 2)
+                Text(status, style = MaterialTheme.typography.labelMedium.balanced(), color = colors.textSecondary)
+            }
+        }
+        Spacer(Modifier.size(10.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { (value, label) ->
+                val active = value == selected
+                val bg by animateColorAsState(if (active) colors.accent else colors.chip, Motion.snappy(), label = "chip")
+                val fg by animateColorAsState(if (active) Color.White else colors.textPrimary, Motion.snappy(), label = "chipText")
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp)
+                        .bouncyClickable(pressedScale = 0.92f, role = Role.RadioButton) { onSelect(value) }
+                        .clip(Shapes.Pill)
+                        .background(bg),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, color = fg, maxLines = 1)
+                }
+            }
         }
     }
 }

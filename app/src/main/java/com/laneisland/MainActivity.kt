@@ -40,6 +40,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        LaneApp.uiForeground = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        LaneApp.uiForeground = false
+        // Origin Player прятал остров, пока мы были на экране, — проверим, что он вернулся.
+        LaneListener.instance?.checkIslandSoon()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

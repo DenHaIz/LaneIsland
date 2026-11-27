@@ -1,6 +1,7 @@
 package com.laneisland.bridge
 
 import android.app.ActivityOptions
+import android.app.KeyguardManager
 import android.app.UiModeManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -16,6 +17,7 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -63,6 +65,12 @@ class LaneListener : NotificationListenerService() {
     private var artWaitUrl: String? = null
     private var artWaitUntil = 0L
     private val syncLater = Runnable { sync() }
+    private var expandWatcher: IslandExpandWatcher? = null
+    /** Раскрытый плеер долго без нажатий — сворачиваем в капсулу. */
+    private val collapseIsland = Runnable { collapse() }
+    /** Острова нет, хотя он должен быть (его перехватил звук самого SkLane) — возвращаем. */
+    private val healIsland = Runnable { heal() }
+    private var lastHealAt = 0L
 
     private val hideAfterPause = Runnable {
         pausedHidden = true
@@ -111,6 +119,15 @@ class LaneListener : NotificationListenerService() {
         mirror = null
         anchor = AudioAnchor(handler)
         onScreen = SourceOnScreen(this, handler) { sync() }
+        expandWatcher = IslandExpandWatcher(
+            this,
+            handler,
+            onShownChange = { shown ->
+                handler.removeCallbacks(healIsland)
+                if (!shown) handler.postDelayed(healIsland, HEAL_DELAY_MS)
+            },
+            onChange = { expanded -> if (expanded) scheduleCollapse() else handler.removeCallbacks(collapseIsland) },
+        ).also { it.start() }
         instance = this
 
         runCatching { sessions.addOnActiveSessionsChangedListener(sessionsListener, component, handler) }
@@ -172,6 +189,8 @@ class LaneListener : NotificationListenerService() {
         val a = anchor
         val m = mirror
         val o = onScreen
+        val w = expandWatcher
+        expandWatcher = null
         controller = null
         anchor = null
         mirror = null
@@ -183,6 +202,8 @@ class LaneListener : NotificationListenerService() {
         h.removeCallbacks(watchdog)
         h.removeCallbacks(hideAfterPause)
         h.removeCallbacks(syncLater)
+        h.removeCallbacks(collapseIsland)
+        h.removeCallbacks(healIsland)
         artLoader.shutdown()
         scope?.cancel()
         scope = null
@@ -194,6 +215,7 @@ class LaneListener : NotificationListenerService() {
         h.post {
             c?.unregisterCallback(callback)
             o?.stop()
+            w?.stop()
             a?.release()
             m?.release()
             BridgeState.update { BridgeStatus() }
@@ -273,6 +295,9 @@ class LaneListener : NotificationListenerService() {
         }
         val waitForArt = visible && artUrl != null && webArt == null && artLoader.isLoading(artUrl) &&
             now < artWaitUntil && mirror?.shows(meta) != true
+        // Новый трек: SkLane только что заново запустил свой звук и забрал остров — сразу
+        // перехватываем обратно, не дожидаясь обложки.
+        if (visible && playing && settings.continuousAnchor && mirror?.shows(meta) == false) anchor?.kick(EARLY_KICK_MS)
         if (waitForArt) {
             // Новый трек, обложка ещё качается — коротко ждём, чтобы не показывать заглушку.
             handler.removeCallbacks(syncLater)
@@ -280,14 +305,14 @@ class LaneListener : NotificationListenerService() {
             return
         }
         if (visible) {
-            var m = mirror ?: MirrorSession(this, handler).also { mirror = it }
+            var m = mirror ?: newMirror()
             m.source = c
             var change = m.syncMetadata(meta, webArt, { notificationArt(c, meta) }, { appIcon(c.packageName) })
             if (change == MirrorSession.MetaChange.RealArt) {
                 // Заглушку Origin Player запоминает и настоящую обложку того же трека уже не
                 // перечитывает — пересоздаём сессию, и остров перерисуется с правильной картинкой.
                 m.release()
-                m = MirrorSession(this, handler).also { mirror = it }
+                m = newMirror()
                 m.source = c
                 m.syncMetadata(meta, webArt, { null }, { null })
                 change = MirrorSession.MetaChange.Track
@@ -320,6 +345,51 @@ class LaneListener : NotificationListenerService() {
             else -> null
         }
         publish(c, meta, state, playing, lastUiArt, visible, hidden)
+    }
+
+    private fun newMirror(): MirrorSession = MirrorSession(this, handler).also { m ->
+        m.onCommand = { if (expandWatcher?.expanded == true) scheduleCollapse() }
+        mirror = m
+    }
+
+    fun checkIslandSoon() {
+        if (instance !== this) return
+        handler.removeCallbacks(healIsland)
+        handler.postDelayed(healIsland, HEAL_DELAY_MS)
+    }
+
+    private fun heal() {
+        if (instance !== this) return
+        val watcher = expandWatcher ?: return
+        if (watcher.shown || !wasVisible || !wasPlaying || LaneApp.uiForeground) return
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        if (!getSystemService(PowerManager::class.java).isInteractive) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHealAt < HEAL_THROTTLE_MS) {
+            handler.postDelayed(healIsland, HEAL_THROTTLE_MS - (now - lastHealAt))
+            return
+        }
+        lastHealAt = now
+        anchor?.kick(0)
+    }
+
+    /** Таймер сворачивания: заново с каждым раскрытием и каждым нажатием в острове. */
+    private fun scheduleCollapse() {
+        handler.removeCallbacks(collapseIsland)
+        val sec = LaneApp.prefs.current.collapseAfterSec
+        if (sec > 0) handler.postDelayed(collapseIsland, sec * 1000L)
+    }
+
+    /**
+     * Свернуть раскрытый плеер. Команды «свернуть» у Origin Player нет, но новую сессию он
+     * показывает капсулой — поэтому зеркало пересоздаётся с теми же данными.
+     */
+    private fun collapse() {
+        if (instance !== this || expandWatcher?.expanded != true || mirror == null) return
+        mirror?.release()
+        mirror = null
+        wasVisible = false
+        sync()
     }
 
     /**
@@ -431,6 +501,9 @@ class LaneListener : NotificationListenerService() {
         private const val WATCHDOG_MS = 10_000L
         private const val HIDE_AFTER_PAUSE_MS = 5_000L
         private const val ART_WAIT_MS = 1_200L
+        private const val EARLY_KICK_MS = 300L
+        private const val HEAL_DELAY_MS = 600L
+        private const val HEAL_THROTTLE_MS = 3_000L
 
         /** Эти плееры остров и так показывает сам — второй, наш, был бы дублем. */
         private val NATIVE_PLAYERS = setOf(

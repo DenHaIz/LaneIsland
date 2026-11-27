@@ -19,6 +19,8 @@ data class Settings(
     val quietInCalls: Boolean = true,
     /** Через 5 секунд после паузы остров уходит, как у Spotify и Яндекс Музыки. */
     val hideOnPause: Boolean = true,
+    /** Раскрытый плеер сворачивается в капсулу через столько секунд без нажатий; 0 — никогда. */
+    val collapseAfterSec: Int = 20,
 )
 
 /** Настройки в SharedPreferences: их мало, а читать их нужно синхронно из сервисов. */
@@ -36,6 +38,7 @@ class Prefs(context: Context) {
             .putBoolean(KEY_CONTINUOUS, next.continuousAnchor)
             .putBoolean(KEY_QUIET, next.quietInCalls)
             .putBoolean(KEY_HIDE_ON_PAUSE, next.hideOnPause)
+            .putInt(KEY_COLLAPSE, next.collapseAfterSec)
             .apply()
         state.value = next
     }
@@ -45,6 +48,7 @@ class Prefs(context: Context) {
         continuousAnchor = sp.getBoolean(KEY_CONTINUOUS, true),
         quietInCalls = sp.getBoolean(KEY_QUIET, true),
         hideOnPause = sp.getBoolean(KEY_HIDE_ON_PAUSE, true),
+        collapseAfterSec = sp.getInt(KEY_COLLAPSE, 20),
     )
 
     private companion object {
@@ -52,5 +56,6 @@ class Prefs(context: Context) {
         const val KEY_CONTINUOUS = "continuous_anchor"
         const val KEY_QUIET = "quiet_in_calls"
         const val KEY_HIDE_ON_PAUSE = "hide_on_pause"
+        const val KEY_COLLAPSE = "collapse_after_sec"
     }
 }

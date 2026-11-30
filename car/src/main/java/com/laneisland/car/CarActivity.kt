@@ -1,7 +1,6 @@
 package com.laneisland.car
 
 import android.Manifest
-import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
@@ -44,6 +43,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laneisland.link.Frame
@@ -89,8 +89,7 @@ private fun CarScreen() {
         onPauseOrDispose { }
     }
     val access = remember(resumes, status.listenerConnected) {
-        Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
-            ?.contains(ComponentName(context, CarListener::class.java).flattenToString()) == true
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     }
     val bluetooth = remember(resumes) { LinkService.canConnect(context) }
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

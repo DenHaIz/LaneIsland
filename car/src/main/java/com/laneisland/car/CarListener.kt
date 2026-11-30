@@ -138,7 +138,9 @@ class CarListener : NotificationListenerService() {
         val c = controller
         val meta = c?.metadata
         val state = c?.playbackState
-        val track = if (c != null && meta != null) {
+        // Остановленный плеер (например, штатный плеер Teyes со старым треком) телефону не показываем.
+        val alive = state != null && state.state !in DEAD_STATES
+        val track = if (c != null && meta != null && alive) {
             CarTrack(
                 packageName = c.packageName,
                 appLabel = label(c.packageName),
@@ -225,6 +227,7 @@ class CarListener : NotificationListenerService() {
         private const val TICK_MS = 15_000L
         private const val ART_SIZE = 320
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private val DEAD_STATES = setOf(PlaybackState.STATE_NONE, PlaybackState.STATE_STOPPED, PlaybackState.STATE_ERROR)
 
         private val ART_KEYS = listOf(
             MediaMetadata.METADATA_KEY_ALBUM_ART,

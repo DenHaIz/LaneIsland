@@ -40,7 +40,7 @@ Origin Island показывает нативный плеер только дл
 
 ## Установка
 
-1. Скачайте `LaneIsland-0.3.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
+1. Скачайте `LaneIsland-0.4.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
    и установите. Настоящий Poweramp при этом должен быть удалён.
 2. Откройте LaneIsland и пройдите блок «Готовность»:
    - **Доступ к уведомлениям** — обязательно;
@@ -61,6 +61,23 @@ Origin Island показывает нативный плеер только дл
   только короткие импульсы при старте (остров тогда может пропадать).
 - **Прятать при звонке** — во время звонка и в режиме автомобиля плеер из острова убирается.
 
+## Пульт магнитолы
+
+Музыка играет на Android-магнитоле, а остров телефона ею управляет — как Spotify Connect:
+трек и обложка в острове, кнопки и перемотка уходят в машину, кнопки громкости телефона меняют
+громкость магнитолы. Связь — по Bluetooth, телефон и так с ней сопряжён; интернет не нужен.
+
+1. На магнитолу поставьте `LaneIsland-Car-0.4.apk`, откройте его и выдайте доступ к уведомлениям
+   и разрешение Bluetooth.
+2. На телефоне в разделе «Магнитола» включите свою магнитолу.
+3. Когда телефон соединится с магнитолой по Bluetooth, LaneIsland подключится к ней сам.
+
+Пока на телефоне играет своя музыка, в острове она. Беззвучный поток острова в режиме магнитолы
+идёт в динамик телефона, чтобы магнитола не переключилась на «Bluetooth-музыку».
+
+На магнитолах Teyes добавьте LaneIsland Car в белый список прошивки, иначе при выключении
+зажигания он закрывается: `adb shell setprop persist.whitelist.com.laneisland.car true`.
+
 ## Ограничения
 
 - Перемотка точна до ±2,5 с: другой способ сменить позицию SkLane от постороннего приложения
@@ -68,6 +85,8 @@ Origin Island показывает нативный плеер только дл
 - После паузы дольше 5 секунд кнопка «play» на наушниках может включить не SkLane, а плеер,
   который выберет система.
 - Лайк и повтор из SkLane в острове не показываются.
+- Сворачивание раскрытого плеера: остров пропадает на ~0,3 с и возвращается капсулой — команды
+  «свернуть» у Origin Player нет, только пересоздание сессии.
 
 ## Если остров не появляется
 
@@ -116,11 +135,15 @@ stream keeps the island alive while music plays; it doesn't take audio focus, so
 interrupted. Seeking from the island is done with fast-forward/rewind keys, accurate to ±2.5 s.
 
 **Setup:**
-1. Install `LaneIsland-0.3.apk` from Releases (global OriginOS 7; it uses Poweramp's package
+1. Install `LaneIsland-0.4.apk` from Releases (global OriginOS 7; it uses Poweramp's package
    name, so the real Poweramp must not be installed). Other variants build from source.
 2. In the app, grant notification access and unrestricted battery, and allow auto-start.
    Usage access is optional: with it, the island hides while SkLane is open.
 3. Start music in SkLane.
+
+Head unit remote: install `LaneIsland-Car-0.4.apk` on an Android head unit and pick it in the
+"Head unit" section — while the car plays, the island shows its music, controls it over
+Bluetooth, and the phone's volume keys change the car's volume.
 
 Settings: hide the island 5 s after pausing, collapse the expanded player after 10/20/30 s
 without taps, mirror any player, hide during calls.

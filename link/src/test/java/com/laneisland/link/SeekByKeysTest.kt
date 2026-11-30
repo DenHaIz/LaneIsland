@@ -1,6 +1,5 @@
-package com.laneisland
+package com.laneisland.link
 
-import com.laneisland.bridge.SeekByKeys
 import org.junit.Assert.assertEquals
 import org.junit.Test
 

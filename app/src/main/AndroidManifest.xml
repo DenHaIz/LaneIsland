@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Только чтобы скачать обложку трека по ссылке, которую даёт сам плеер. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Пульт магнитолы: подключение к LaneIsland Car на сопряжённой магнитоле. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false" />
     <!-- Пользователь выдаёт сам в настройках: чтобы прятать остров, пока плеер открыт на экране. -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"

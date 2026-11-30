@@ -1,11 +1,14 @@
 package com.laneisland.ui
 
+import android.Manifest
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.KeyEvent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -46,6 +50,7 @@ import com.laneisland.bridge.LaneListener
 import com.laneisland.bridge.Quiet
 import com.laneisland.bridge.SourceOnScreen
 import com.laneisland.keepalive.Rebind
+import com.laneisland.remote.CarLink
 import com.laneisland.ui.components.AmbientBackground
 import com.laneisland.ui.components.ChoiceRow
 import com.laneisland.ui.components.Readiness
@@ -72,6 +77,11 @@ fun HomeScreen() {
         onPauseOrDispose { }
     }
     val checks = remember(resumes, status.listenerConnected) { Checks.read(context) }
+    var btAsked by remember { mutableIntStateOf(0) }
+    val btGranted = remember(resumes, btAsked) { CarLink.hasPermission(context) }
+    val bonded = remember(resumes, btAsked) { CarLink.bonded(context) }
+    var showAllDevices by remember { mutableStateOf(false) }
+    val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { btAsked++ }
 
     Box(Modifier.fillMaxSize()) {
         AmbientBackground(colors = colors.ambient, seed = 7L, modifier = Modifier.fillMaxSize())
@@ -226,6 +236,71 @@ fun HomeScreen() {
                     }
                 }
 
+                SectionCard(tr("Магнитола", "Head unit")) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (!btGranted) {
+                            StatusRow(
+                                title = tr("Пульт магнитолы", "Head unit remote"),
+                                status = tr(
+                                    "Музыка играет в машине, а остров и кнопки громкости телефона ей управляют. Нужен доступ к Bluetooth",
+                                    "Music plays in the car while the island and the phone's volume keys control it. Needs Bluetooth access",
+                                ),
+                                readiness = Readiness.Optional,
+                                action = tr("Разрешить", "Allow"),
+                                onAction = { askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+                            )
+                        } else if (bonded.isEmpty()) {
+                            StatusRow(
+                                title = tr("Пульт магнитолы", "Head unit remote"),
+                                status = tr("Сначала сопрягите телефон с магнитолой по Bluetooth", "Pair the phone with the head unit over Bluetooth first"),
+                                readiness = Readiness.Optional,
+                                action = null,
+                                onAction = { },
+                            )
+                        } else {
+                            Text(
+                                tr(
+                                    "Выберите магнитолу с LaneIsland Car — пока она играет, в острове её музыка, а кнопки громкости телефона меняют громкость в машине",
+                                    "Pick the head unit running LaneIsland Car — while it plays, the island shows its music and the phone's volume keys change the car's volume",
+                                ),
+                                style = MaterialTheme.typography.labelMedium.balanced(),
+                                color = colors.textSecondary,
+                                modifier = Modifier.padding(bottom = 4.dp),
+                            )
+                            val chosen = bonded.filter { it.address == settings.carAddress }
+                                .takeIf { it.isNotEmpty() && !showAllDevices }
+                            val cars = bonded.filter { it.car }
+                            val visible = chosen ?: if (showAllDevices || cars.isEmpty()) bonded else cars
+                            visible.forEach { device ->
+                                val address = device.address
+                                val selected = settings.carAddress == address
+                                ToggleRow(
+                                    title = device.name,
+                                    status = when {
+                                        !selected -> tr("Выключено", "Off")
+                                        status.car?.connected == true -> tr("На связи", "Connected")
+                                        else -> tr("Ждём магнитолу: Bluetooth и LaneIsland Car на ней", "Waiting for the head unit: Bluetooth and LaneIsland Car on it")
+                                    },
+                                    checked = selected,
+                                    onChange = { on ->
+                                        LaneApp.prefs.update { it.copy(carAddress = if (on) address else null) }
+                                        showAllDevices = false
+                                    },
+                                )
+                            }
+                            if (visible.size < bonded.size) {
+                                StatusRow(
+                                    title = tr("Нет в списке?", "Not listed?"),
+                                    status = tr("Показать все сопряжённые устройства", "Show all paired devices"),
+                                    readiness = Readiness.Optional,
+                                    action = tr("Все", "All"),
+                                    onAction = { showAllDevices = true },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 SectionCard(tr("Совет", "Tip")) {
                     StatusRow(
                         title = tr("Два плеера в шторке?", "Two players in the shade?"),
@@ -260,6 +335,7 @@ private fun caption(status: BridgeStatus, access: Boolean, anyPlayer: Boolean): 
         status.quiet == Quiet.Call -> tr("Пауза на время звонка", "Paused during the call")
         status.quiet == Quiet.Car -> tr("Пауза: режим автомобиля", "Paused: car mode")
         now != null && status.hidden == Hidden.Paused -> tr("На паузе — остров убран до продолжения", "Paused — the island is back when music resumes")
+        now != null && now.remote -> tr("В острове музыка магнитолы: ${now.appLabel}", "The island shows the head unit's music: ${now.appLabel}")
         now != null && status.hidden == Hidden.SourceOnScreen -> tr("${now.appLabel} открыт — остров спрятан", "${now.appLabel} is open — the island is hidden")
         now != null -> tr("Сейчас в острове: ${now.appLabel}. Нажмите на пилюлю", "In the island now: ${now.appLabel}. Tap the pill")
         anyPlayer -> tr("Включите музыку в любом плеере", "Start music in any player")

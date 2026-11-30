@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LaneIsland"
-include(":app")
+include(":app", ":link", ":car")

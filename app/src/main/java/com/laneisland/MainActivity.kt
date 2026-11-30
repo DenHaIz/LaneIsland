@@ -73,6 +73,8 @@ class MainActivity : ComponentActivity() {
             launchFrom = intent.getStringExtra(IslandTap.EXTRA_LAUNCH_FROM),
         )
         if (!fromIsland) return false
+        // Музыка играет в машине: тап по острову открывает пульт — этот экран.
+        if (LaneListener.instance?.isRemote == true) return false
         if (LaneListener.instance?.openSource(this, viaSession = false) == true) return true
         // Мост ещё не поднялся — хотя бы откроем сам плеер.
         val launch = packageManager.getLaunchIntentForPackage(LaneApp.SOURCE_PACKAGE) ?: return false

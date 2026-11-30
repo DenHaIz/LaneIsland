@@ -1,6 +1,8 @@
 package com.laneisland.bridge
 
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.os.Handler
@@ -14,7 +16,20 @@ import com.laneisland.LaneApp
  * крутится зацикленный буфер тишины. Громкость не трогаем: нули и так тишина, а «приглушённый»
  * плеер система может посчитать неактивным. Аудиофокус не запрашиваем — источник не прерывается.
  */
-class AudioAnchor(private val handler: Handler) {
+class AudioAnchor(private val handler: Handler, private val audio: AudioManager) {
+
+    /**
+     * Вести тишину во встроенный динамик, а не туда, куда сейчас идёт музыка. Нужно, когда
+     * телефон по Bluetooth подключён к магнитоле: иначе наш поток ушёл бы в машину, и она
+     * переключилась бы на «BT-музыку». Тишина в динамике не слышна.
+     */
+    var preferSpeaker = false
+        set(value) {
+            if (field == value) return
+            field = value
+            val device = if (value) speaker() else null
+            (listOfNotNull(track) + extras).forEach { runCatching { it.setPreferredDevice(device) } }
+        }
 
     private var track: AudioTrack? = null
     /**
@@ -37,12 +52,24 @@ class AudioAnchor(private val handler: Handler) {
             handler.postDelayed(endPulse, PULSE_MS)
         }
     }
+    private var lastKickAt = 0L
+    private var lastStartAt = 0L
+    private var forceKick = false
     private val kickStart = Runnable {
         if (!holding) return@Runnable
+        val now = SystemClock.elapsedRealtime()
+        // Одна смена трека даёт несколько поводов (ранний толчок, новый трек, самовосстановление).
+        // Каждый лишний трек приближает момент, когда пул кончится и остров мигнёт, — поэтому
+        // толчки чаще раза в [KICK_GAP_MS] сливаются в один. Самовосстановление идёт без очереди.
+        if (!forceKick && now - lastKickAt < KICK_GAP_MS) return@Runnable
+        forceKick = false
+        lastKickAt = now
         // Копить бесконечно нельзя. Когда место кончилось, гасим все дополнительные сразу и только
         // потом стартуем свежий: последним событием будет старт, и остров останется (разово мигнёт).
+        // Пул сбрасывается и сам — всякий раз, когда остров уходит (пауза, плеер на экране).
         if (extras.size >= MAX_EXTRAS) releaseExtras()
         val fresh = createTrack(loop = true) ?: return@Runnable
+        lastStartAt = now
         if (runCatching { fresh.play() }.isFailure) runCatching { fresh.release() } else extras += fresh
     }
 
@@ -79,11 +106,15 @@ class AudioAnchor(private val handler: Handler) {
      * беззвучный трек чуть позже даёт свежий старт от нашего uid, и остров остаётся у моста.
      * Основной трек при этом не останавливается, поэтому остров не мигает.
      */
-    fun kick(delayMs: Long = KICK_DELAY_MS) {
+    fun kick(delayMs: Long = KICK_DELAY_MS, force: Boolean = false) {
         if (!holding) return
+        if (force) forceKick = true
         handler.removeCallbacks(kickStart)
         handler.postDelayed(kickStart, delayMs)
     }
+
+    /** Мост сам только что запустил трек — новый играющий поток в системе, скорее всего, наш. */
+    fun startedRecently(): Boolean = SystemClock.elapsedRealtime() - lastStartAt < OWN_START_WINDOW_MS
 
     /** Остановить всё сразу: и удержание, и запланированные импульсы (звонок, плеер закрылся). */
     fun stop() {
@@ -123,7 +154,12 @@ class AudioAnchor(private val handler: Handler) {
     private fun play() {
         handler.removeCallbacks(releaseIdle)
         val t = track ?: createTrack(loop = true)?.also { track = it } ?: return
-        runCatching { if (t.playState != AudioTrack.PLAYSTATE_PLAYING) t.play() }
+        runCatching {
+            if (t.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                lastStartAt = SystemClock.elapsedRealtime()
+                t.play()
+            }
+        }
             .onFailure { Log.w(LaneApp.TAG, "anchor play failed", it); releaseTrack() }
     }
 
@@ -153,7 +189,9 @@ class AudioAnchor(private val handler: Handler) {
     }
 
     private fun createTrack(loop: Boolean): AudioTrack? = runCatching {
-        val frames = SAMPLE_RATE / 2 // полсекунды тишины
+        // Восьмая доля секунды тишины по кругу: треков бывает много, а память под статические
+        // буферы у процесса в AudioFlinger общая и небольшая.
+        val frames = SAMPLE_RATE / 8
         val t = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -171,6 +209,7 @@ class AudioAnchor(private val handler: Handler) {
             .setTransferMode(AudioTrack.MODE_STATIC)
             .setBufferSizeInBytes(frames * 2)
             .build()
+        if (preferSpeaker) speaker()?.let { t.setPreferredDevice(it) }
         try {
             t.write(ShortArray(frames), 0, frames)
             if (loop) t.setLoopPoints(0, frames, -1)
@@ -181,6 +220,9 @@ class AudioAnchor(private val handler: Handler) {
         t
     }.onFailure { Log.w(LaneApp.TAG, "anchor track not created", it) }.getOrNull()
 
+    private fun speaker(): AudioDeviceInfo? =
+        audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+
     companion object {
         private const val SAMPLE_RATE = 44_100
         private const val PULSE_MS = 800L
@@ -189,6 +231,8 @@ class AudioAnchor(private val handler: Handler) {
         private const val RETRY_MS = 2_000L
         private const val PAUSE_GRACE_MS = 1_500L
         const val KICK_DELAY_MS = 700L
-        private const val MAX_EXTRAS = 6
+        private const val MAX_EXTRAS = 16
+        private const val KICK_GAP_MS = 1_500L
+        private const val OWN_START_WINDOW_MS = 400L
     }
 }

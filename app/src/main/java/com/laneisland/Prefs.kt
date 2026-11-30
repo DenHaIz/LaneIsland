@@ -21,6 +21,8 @@ data class Settings(
     val hideOnPause: Boolean = true,
     /** Раскрытый плеер сворачивается в капсулу через столько секунд без нажатий; 0 — никогда. */
     val collapseAfterSec: Int = 20,
+    /** Bluetooth-адрес магнитолы с LaneIsland Car; `null` — пульт магнитолы выключен. */
+    val carAddress: String? = null,
 )
 
 /** Настройки в SharedPreferences: их мало, а читать их нужно синхронно из сервисов. */
@@ -39,6 +41,7 @@ class Prefs(context: Context) {
             .putBoolean(KEY_QUIET, next.quietInCalls)
             .putBoolean(KEY_HIDE_ON_PAUSE, next.hideOnPause)
             .putInt(KEY_COLLAPSE, next.collapseAfterSec)
+            .putString(KEY_CAR, next.carAddress)
             .apply()
         state.value = next
     }
@@ -49,6 +52,7 @@ class Prefs(context: Context) {
         quietInCalls = sp.getBoolean(KEY_QUIET, true),
         hideOnPause = sp.getBoolean(KEY_HIDE_ON_PAUSE, true),
         collapseAfterSec = sp.getInt(KEY_COLLAPSE, 20),
+        carAddress = sp.getString(KEY_CAR, null),
     )
 
     private companion object {
@@ -57,5 +61,6 @@ class Prefs(context: Context) {
         const val KEY_QUIET = "quiet_in_calls"
         const val KEY_HIDE_ON_PAUSE = "hide_on_pause"
         const val KEY_COLLAPSE = "collapse_after_sec"
+        const val KEY_CAR = "car_address"
     }
 }

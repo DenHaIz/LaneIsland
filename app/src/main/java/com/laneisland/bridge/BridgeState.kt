@@ -25,6 +25,8 @@ data class NowPlaying(
     val positionMs: Long,
     val positionAt: Long,
     val speed: Float,
+    /** Играет на магнитоле, а не на телефоне. */
+    val remote: Boolean = false,
 ) {
     fun positionNow(now: Long = SystemClock.elapsedRealtime()): Long {
         if (!playing || speed == 0f || positionMs < 0) return positionMs.coerceAtLeast(0)
@@ -34,6 +36,10 @@ data class NowPlaying(
 }
 
 enum class Quiet { Call, Car }
+
+/** Связь с магнитолой: [connected] = false — выбрана, но сейчас не на связи. */
+@Immutable
+data class CarStatus(val connected: Boolean, val name: String?)
 
 /** Почему остров сейчас спрятан, хотя плеер есть. */
 enum class Hidden { Paused, SourceOnScreen }
@@ -46,6 +52,8 @@ data class BridgeStatus(
     val quiet: Quiet? = null,
     val hidden: Hidden? = null,
     val nowPlaying: NowPlaying? = null,
+    /** `null` — магнитола не выбрана. */
+    val car: CarStatus? = null,
 )
 
 /** Единственный источник правды о мосте: сервис пишет, UI читает. */

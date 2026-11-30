@@ -1,4 +1,4 @@
-package com.laneisland.bridge
+package com.laneisland.link
 
 import android.media.session.MediaController
 import android.media.session.PlaybackState

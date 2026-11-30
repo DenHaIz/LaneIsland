@@ -6,15 +6,18 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadata
+import android.media.AudioAttributes
 import android.media.Rating
-import android.media.session.MediaController
+import android.media.VolumeProvider
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import com.laneisland.LaneApp
+import com.laneisland.link.CarVolume
 
 /**
  * Наша собственная MediaSession — её OriginOS и рисует нативным плеером в острове.
@@ -38,11 +41,13 @@ class MirrorSession(context: Context, private val handler: Handler) {
     /** Пользователь нажал что-то в острове (для таймера сворачивания). */
     var onCommand: (() -> Unit)? = null
 
-    /** Сессия плеера-источника, команды уходят в неё. */
+    /** Плеер-источник, команды уходят в него. */
     @Volatile
-    var source: MediaController? = null
+    var source: Source? = null
 
-    private val seeker = SeekByKeys(handler)
+    private var volumeProvider: VolumeProvider? = null
+    /** Когда громкость последний раз меняли с телефона: эхо от магнитолы в это время не слушаем. */
+    private var volumeTouchedAt = 0L
     private var lastTrack: TrackKey? = null
     private var titleBump = false
     /** Насколько надёжна обложка в острове: 0 — значок плеера … 3 — скачанная по ссылке. */
@@ -157,6 +162,43 @@ class MirrorSession(context: Context, private val handler: Handler) {
         session.setPlaybackState(next)
     }
 
+    /**
+     * Громкость удалённого источника: кнопки громкости телефона и ползунки системы управляют
+     * магнитолой, как у Spotify Connect. `null` — обычная громкость телефона.
+     */
+    fun syncVolume(volume: CarVolume?) {
+        if (volume == null) {
+            if (volumeProvider != null) {
+                volumeProvider = null
+                session.setPlaybackToLocal(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+            }
+            return
+        }
+        val current = volumeProvider
+        if (current == null || current.maxVolume != volume.max) {
+            val provider = object : VolumeProvider(VOLUME_CONTROL_ABSOLUTE, volume.max, volume.current) {
+                override fun onSetVolumeTo(value: Int) {
+                    val v = value.coerceIn(0, maxVolume)
+                    volumeTouchedAt = SystemClock.elapsedRealtime()
+                    currentVolume = v
+                    source?.setVolume(v)
+                }
+
+                override fun onAdjustVolume(direction: Int) {
+                    // Только шаг вверх и вниз: «без звука» и прочие режимы магнитоле не передаём.
+                    if (direction != 1 && direction != -1) return
+                    volumeTouchedAt = SystemClock.elapsedRealtime()
+                    currentVolume = (currentVolume + direction).coerceIn(0, maxVolume)
+                    source?.adjustVolume(direction)
+                }
+            }
+            volumeProvider = provider
+            session.setPlaybackToRemote(provider)
+        } else if (SystemClock.elapsedRealtime() - volumeTouchedAt > VOLUME_ECHO_MS && current.currentVolume != volume.current) {
+            current.currentVolume = volume.current
+        }
+    }
+
     fun activate() {
         // У всех настоящих плееров есть media button receiver; без него OriginPlayer сессию не подхватывает.
         // Как у них — компонентом, а не PendingIntent.
@@ -186,8 +228,16 @@ class MirrorSession(context: Context, private val handler: Handler) {
     }
 
     fun release() {
-        seeker.cancel()
         stop()
+        session.release()
+    }
+
+    /**
+     * Убрать сессию, которую уже заменила новая. Без STOPPED и без деактивации: для Origin Player
+     * такие шаги означают «плеер закрыт», и остров успел бы исчезнуть до перехода на новую сессию.
+     */
+    fun discard() {
+        source = null
         session.release()
     }
 
@@ -199,29 +249,21 @@ class MirrorSession(context: Context, private val handler: Handler) {
     private inner class Forwarder : MediaSession.Callback() {
         private val controls get() = source?.transportControls
 
-        private fun press(keyCode: Int, fallback: (MediaController.TransportControls) -> Unit) {
+        private fun press(keyCode: Int) {
             onCommand?.invoke()
-            val src = source ?: return
-            val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
-            val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
-            val handled = runCatching { src.dispatchMediaButtonEvent(down) && src.dispatchMediaButtonEvent(up) }.getOrDefault(false)
-            if (!handled) runCatching { fallback(src.transportControls) }
+            source?.press(keyCode)
         }
 
-        override fun onPlay() = press(KeyEvent.KEYCODE_MEDIA_PLAY) { it.play() }
-        override fun onPause() = press(KeyEvent.KEYCODE_MEDIA_PAUSE) { it.pause() }
-        override fun onStop() = press(KeyEvent.KEYCODE_MEDIA_STOP) { it.stop() }
-        override fun onSkipToNext() = press(KeyEvent.KEYCODE_MEDIA_NEXT) { it.skipToNext() }
-        override fun onSkipToPrevious() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS) { it.skipToPrevious() }
-        override fun onFastForward() = press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) { it.fastForward() }
-        override fun onRewind() = press(KeyEvent.KEYCODE_MEDIA_REWIND) { it.rewind() }
+        override fun onPlay() = press(KeyEvent.KEYCODE_MEDIA_PLAY)
+        override fun onPause() = press(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        override fun onStop() = press(KeyEvent.KEYCODE_MEDIA_STOP)
+        override fun onSkipToNext() = press(KeyEvent.KEYCODE_MEDIA_NEXT)
+        override fun onSkipToPrevious() = press(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+        override fun onFastForward() = press(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        override fun onRewind() = press(KeyEvent.KEYCODE_MEDIA_REWIND)
         override fun onSeekTo(pos: Long) {
             onCommand?.invoke()
-            val src = source ?: return
-            runCatching { src.transportControls.seekTo(pos) }
-            // SkLane (media3) не принимает seekTo от посторонних — проверяем и, если позиция не
-            // сдвинулась, добираем разницу медиа-клавишами перемотки.
-            seeker.seek(src, pos)
+            source?.seekTo(pos)
         }
         override fun onSetRating(rating: Rating) { controls?.setRating(rating) }
         override fun onSetPlaybackSpeed(speed: Float) { controls?.setPlaybackSpeed(speed) }
@@ -232,7 +274,7 @@ class MirrorSession(context: Context, private val handler: Handler) {
         override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
             val event = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             val src = source ?: return super.onMediaButtonEvent(mediaButtonIntent)
-            return if (event != null) src.dispatchMediaButtonEvent(event) else super.onMediaButtonEvent(mediaButtonIntent)
+            return if (event != null) src.mediaButton(event) else super.onMediaButtonEvent(mediaButtonIntent)
         }
     }
 
@@ -249,6 +291,7 @@ class MirrorSession(context: Context, private val handler: Handler) {
     companion object {
         const val TAG = "LaneIsland"
         const val EXTRA_MIRROR = "com.laneisland.MIRROR"
+        private const val VOLUME_ECHO_MS = 800L
 
         /** Кнопки, которые остров показывает всегда; если источник их не умеет, команда просто ничего не сделает. */
         private const val BASE_ACTIONS = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or

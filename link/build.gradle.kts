@@ -18,5 +18,6 @@ android {
 }
 
 dependencies {
+    api(libs.androidx.media3.session)
     testImplementation(libs.junit)
 }

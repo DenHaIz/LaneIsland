@@ -97,7 +97,7 @@ class FramesTest {
         val received = LinkedBlockingQueue<Frame>()
         val closedCount = java.util.concurrent.atomic.AtomicInteger()
         val closed = CountDownLatch(1)
-        val b = FrameChannel(bIn, ByteArrayOutputStream(), Closeable { bIn.close() }, { received += it }) {
+        val b = FrameChannel(bIn, ByteArrayOutputStream(), Closeable { bIn.close() }, { received += it }) { _ ->
             closedCount.incrementAndGet()
             closed.countDown()
         }

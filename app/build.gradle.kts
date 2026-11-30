@@ -3,7 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "0.4"
+val appVersionName = "0.5"
 
 android {
     namespace = "com.laneisland"
@@ -12,7 +12,7 @@ android {
     defaultConfig {
         minSdk = 34
         targetSdk = 36
-        versionCode = 4
+        versionCode = 5
         versionName = appVersionName
     }
 

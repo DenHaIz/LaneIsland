@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -48,6 +49,8 @@ class CarLink(
     private val context: Context,
     private val handler: Handler,
     val address: String,
+    /** `false` — подключаемся только по [connectNow] (кнопка в приложении). */
+    val autoConnect: Boolean,
     private val onChange: () -> Unit,
 ) {
     @Volatile
@@ -76,7 +79,7 @@ class CarLink(
             when (intent.action) {
                 // Магнитола проснулась и соединилась с телефоном: её приложение поднимется чуть позже —
                 // первая попытка с запасом, дальше по нарастающей.
-                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                BluetoothDevice.ACTION_ACL_CONNECTED -> if (autoConnect) {
                     attempts = 0
                     schedule(FIRST_DELAY_MS)
                 }
@@ -88,13 +91,44 @@ class CarLink(
         }
     }
 
+    /** Профили, по которым видно, что телефон сейчас соединён с магнитолой. */
+    private val profiles = HashMap<Int, BluetoothProfile>()
+    private val profileListener = object : BluetoothProfile.ServiceListener {
+        override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+            handler.post { if (stopped) closeProxy(profile, proxy) else profiles[profile] = proxy }
+        }
+        override fun onServiceDisconnected(profile: Int) {
+            handler.post { profiles.remove(profile) }
+        }
+    }
+
+    private fun closeProxy(profile: Int, proxy: BluetoothProfile) {
+        runCatching { context.getSystemService(BluetoothManager::class.java)?.adapter?.closeProfileProxy(profile, proxy) }
+    }
+
+    private fun carNearby(device: BluetoothDevice): Boolean = profiles.values.any {
+        runCatching { it.getConnectionState(device) == BluetoothProfile.STATE_CONNECTED }.getOrDefault(false)
+    }
+
     fun start() {
+        context.getSystemService(BluetoothManager::class.java)?.adapter?.let { a ->
+            a.getProfileProxy(context, profileListener, BluetoothProfile.A2DP)
+            a.getProfileProxy(context, profileListener, BluetoothProfile.HEADSET)
+        }
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
         }
         context.registerReceiver(aclReceiver, filter, null, handler, Context.RECEIVER_EXPORTED)
-        handler.post { connect() }
+        if (autoConnect) handler.post { connect() }
+    }
+
+    /** Подключиться сейчас (кнопка в приложении): сбрасывает счётчик попыток. */
+    fun connectNow() {
+        handler.post {
+            attempts = 0
+            connect()
+        }
     }
 
     /** Только на потоке моста. */
@@ -106,6 +140,8 @@ class CarLink(
         channel?.close()
         channel = null
         connector.shutdownNow()
+        profiles.forEach { (profile, proxy) -> closeProxy(profile, proxy) }
+        profiles.clear()
         snapshot = CarSnapshot()
     }
 
@@ -127,7 +163,12 @@ class CarLink(
         attempts++
         connector.execute {
             val socket = runCatching { device.createRfcommSocketToServiceRecord(Link.SERVICE_UUID) }.getOrNull()
+            // Через посредника Bluetooth на магнитоле connect() бывает, что не возвращается вовсе —
+            // закрытие сокета его прерывает.
+            val abort = Runnable { runCatching { socket?.close() } }
+            handler.postDelayed(abort, CONNECT_TIMEOUT_MS)
             val ok = socket != null && runCatching { socket.connect() }.isSuccess
+            handler.removeCallbacks(abort)
             handler.post {
                 connecting = false
                 if (stopped) {
@@ -137,7 +178,11 @@ class CarLink(
                 if (!ok || socket == null) {
                     runCatching { socket?.close() }
                     // Магнитола рядом, но приложение на ней ещё не поднялось — или её нет вовсе.
-                    if (attempts < MAX_ATTEMPTS) schedule(RETRY_MS[(attempts - 1).coerceIn(0, RETRY_MS.lastIndex)])
+                    when {
+                        attempts < MAX_ATTEMPTS -> schedule(RETRY_MS[(attempts - 1).coerceIn(0, RETRY_MS.lastIndex)])
+                        // Bluetooth с магнитолой соединён, а приложение на ней не отвечает — пробуем реже, но не бросаем.
+                        carNearby(device) -> schedule(NEARBY_RETRY_MS)
+                    }
                     return@post
                 }
                 attach(socket, runCatching { device.name }.getOrNull() ?: address)
@@ -152,7 +197,10 @@ class CarLink(
             socket.outputStream,
             socket,
             onFrame = { frame -> handler.post { if (channel === ch) receive(frame) } },
-            onClosed = { handler.post { if (channel === ch) detached() } },
+            onClosed = { cause ->
+                Log.i(LaneApp.TAG, "car link closed: ${cause?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "closed"}")
+                handler.post { if (channel === ch) detached() }
+            },
         )
         channel = ch
         attempts = 0
@@ -173,7 +221,7 @@ class CarLink(
         onChange()
         // Обрыв при живом Bluetooth (магнитола перезапустила приложение) — пробуем вернуться.
         attempts = 0
-        schedule(RETRY_MS[0])
+        if (autoConnect) schedule(RETRY_MS[0])
     }
 
     private fun receive(frame: Frame) {
@@ -205,6 +253,8 @@ class CarLink(
         private const val PING_MS = 15_000L
         private const val FIRST_DELAY_MS = 4_000L
         private const val MAX_ATTEMPTS = 10
+        private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val NEARBY_RETRY_MS = 60_000L
         private val RETRY_MS = longArrayOf(3_000, 5_000, 10_000, 20_000, 30_000, 60_000)
 
         fun hasPermission(context: Context) =

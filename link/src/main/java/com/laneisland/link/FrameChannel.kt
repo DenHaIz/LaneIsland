@@ -19,10 +19,11 @@ class FrameChannel(
     output: OutputStream,
     private val resource: Closeable,
     private val onFrame: (Frame) -> Unit,
-    private val onClosed: () -> Unit,
+    /** Причина: ошибка чтения или записи; `null` — закрыли сами или поток просто кончился. */
+    private val onClosed: (Throwable?) -> Unit,
 ) {
     private val input = DataInputStream(BufferedInputStream(input))
-    private val output = DataOutputStream(BufferedOutputStream(output))
+    private val output = DataOutputStream(BufferedOutputStream(Chunked(output), CHUNK))
     private val closed = AtomicBoolean(false)
     private val writeLock = Any()
 
@@ -38,28 +39,56 @@ class FrameChannel(
         return try {
             synchronized(writeLock) { FrameCodec.write(output, frame) }
             true
-        } catch (_: Exception) {
-            close()
+        } catch (e: Exception) {
+            close(e)
             false
         }
     }
 
-    fun close() {
+    fun close() = close(null)
+
+    private fun close(cause: Throwable?) {
         if (!closed.compareAndSet(false, true)) return
         runCatching { resource.close() }
-        onClosed()
+        onClosed(cause)
+    }
+
+    /**
+     * Пишет в сокет порциями не больше [CHUNK]: на магнитолах Teyes RFCOMM идёт через посредника
+     * прошивки (gocsdk), и большие записи (обложка в десятки КБ) рвут соединение.
+     */
+    private class Chunked(private val out: OutputStream) : OutputStream() {
+        override fun write(b: Int) = out.write(b)
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            var pos = off
+            val end = off + len
+            while (pos < end) {
+                val n = minOf(CHUNK, end - pos)
+                out.write(b, pos, n)
+                out.flush()
+                pos += n
+            }
+        }
+        override fun flush() = out.flush()
+        override fun close() = out.close()
+    }
+
+    private companion object {
+        const val CHUNK = 512
     }
 
     private fun readLoop() {
+        var cause: Throwable? = null
         try {
             while (!closed.get()) {
                 val frame = FrameCodec.read(input) ?: continue
                 onFrame(frame)
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // Обрыв Bluetooth, закрытие сокета или мусор в канале — всё равно конец связи.
+            cause = e
         } finally {
-            close()
+            close(cause)
         }
     }
 }

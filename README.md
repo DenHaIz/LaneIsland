@@ -40,7 +40,7 @@ Origin Island показывает нативный плеер только дл
 
 ## Установка
 
-1. Скачайте `LaneIsland-0.4.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
+1. Скачайте `LaneIsland-0.5.apk` из [Releases](https://github.com/DenHaIz/LaneIsland/releases)
    и установите. Настоящий Poweramp при этом должен быть удалён.
 2. Откройте LaneIsland и пройдите блок «Готовность»:
    - **Доступ к уведомлениям** — обязательно;
@@ -67,10 +67,15 @@ Origin Island показывает нативный плеер только дл
 трек и обложка в острове, кнопки и перемотка уходят в машину, кнопки громкости телефона меняют
 громкость магнитолы. Связь — по Bluetooth, телефон и так с ней сопряжён; интернет не нужен.
 
-1. На магнитолу поставьте `LaneIsland-Car-0.4.apk`, откройте его и выдайте доступ к уведомлениям
+1. На магнитолу поставьте `LaneIsland-Car-0.5.apk`, откройте его и выдайте доступ к уведомлениям
    и разрешение Bluetooth.
 2. На телефоне в разделе «Магнитола» включите свою магнитолу.
-3. Когда телефон соединится с магнитолой по Bluetooth, LaneIsland подключится к ней сам.
+3. Когда телефон соединится с магнитолой по Bluetooth, LaneIsland подключится к ней сам
+   (опция «Автоподключение»; без неё — кнопка «Подключить»). Магнитолу можно закрепить первой в списке.
+
+Перемотка в машине точная: LaneIsland Car подключается к сессии Lane как media3-пульт и прыгает
+сразу в нужное место (небольшая задержка — Lane догружает трек). Обложку телефон скачивает сам по
+ссылке из трека: по Bluetooth её не передаём — на Teyes большие пакеты рвут канал.
 
 Пока на телефоне играет своя музыка, в острове она. Беззвучный поток острова в режиме магнитолы
 идёт в динамик телефона, чтобы магнитола не переключилась на «Bluetooth-музыку».
@@ -135,13 +140,13 @@ stream keeps the island alive while music plays; it doesn't take audio focus, so
 interrupted. Seeking from the island is done with fast-forward/rewind keys, accurate to ±2.5 s.
 
 **Setup:**
-1. Install `LaneIsland-0.4.apk` from Releases (global OriginOS 7; it uses Poweramp's package
+1. Install `LaneIsland-0.5.apk` from Releases (global OriginOS 7; it uses Poweramp's package
    name, so the real Poweramp must not be installed). Other variants build from source.
 2. In the app, grant notification access and unrestricted battery, and allow auto-start.
    Usage access is optional: with it, the island hides while SkLane is open.
 3. Start music in SkLane.
 
-Head unit remote: install `LaneIsland-Car-0.4.apk` on an Android head unit and pick it in the
+Head unit remote: install `LaneIsland-Car-0.5.apk` on an Android head unit and pick it in the
 "Head unit" section — while the car plays, the island shows its music, controls it over
 Bluetooth, and the phone's volume keys change the car's volume.
 

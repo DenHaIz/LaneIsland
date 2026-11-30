@@ -320,13 +320,14 @@ class LaneListener : NotificationListenerService() {
     /** Поднять или убрать связь с магнитолой по настройкам. Только на потоке моста. */
     private fun syncCar() {
         if (instance !== this) return
-        val address = LaneApp.prefs.current.carAddress?.takeIf { CarLink.hasPermission(this) }
-        if (car?.address == address) return
+        val settings = LaneApp.prefs.current
+        val address = settings.carAddress?.takeIf { CarLink.hasPermission(this) }
+        if (car?.address == address && car?.autoConnect == settings.carAutoConnect) return
         car?.stop()
         car = null
         remote = null
         if (address != null) {
-            val link = CarLink(this, handler, address) {
+            val link = CarLink(this, handler, address, settings.carAutoConnect) {
                 publishCar()
                 refresh()
             }
@@ -618,6 +619,11 @@ class LaneListener : NotificationListenerService() {
         }
         val launch = packageManager.getLaunchIntentForPackage(c.packageName) ?: return false
         return runCatching { context.startActivity(launch) }.isSuccess
+    }
+
+    /** Кнопка «Подключить» в приложении. */
+    fun connectCarNow() {
+        handler.post { car?.connectNow() }
     }
 
     /** В острове сейчас плеер магнитолы. */

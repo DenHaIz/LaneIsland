@@ -22,6 +22,7 @@ import com.laneisland.link.CarPlayback
 import com.laneisland.link.CarTrack
 import com.laneisland.link.CarVolume
 import com.laneisland.link.Frame
+import com.laneisland.link.ExactSeek
 import com.laneisland.link.SeekByKeys
 import java.io.ByteArrayOutputStream
 
@@ -35,6 +36,7 @@ class CarListener : NotificationListenerService() {
     private lateinit var handler: Handler
     private var controller: MediaController? = null
     private var seeker: SeekByKeys? = null
+    private var exact: ExactSeek? = null
     private var lastArtKey: String? = null
     private var lastArtId: Int? = null
     private val labels = HashMap<String, String>()
@@ -68,6 +70,7 @@ class CarListener : NotificationListenerService() {
         thread = t
         handler = Handler(t.looper)
         seeker = SeekByKeys(handler)
+        exact = ExactSeek(this, handler.looper)
         instance = this
         runCatching { sessions.addOnActiveSessionsChangedListener(sessionsListener, component, handler) }
             .onFailure { Log.w(CarApp.TAG, "sessions listener", it) }
@@ -106,6 +109,7 @@ class CarListener : NotificationListenerService() {
         h.post {
             c?.unregisterCallback(callback)
             seeker?.cancel()
+            exact?.release()
             CarHub.update { it.copy(listenerConnected = false, now = null) }
             t?.quitSafely()
         }
@@ -125,6 +129,7 @@ class CarListener : NotificationListenerService() {
             seeker?.cancel()
             controller = next
             next?.registerCallback(callback, handler)
+            exact?.attach(next?.packageName)
             lastArtKey = null
             lastArtId = null
             Log.i(CarApp.TAG, "source: ${next?.packageName}")
@@ -161,7 +166,9 @@ class CarListener : NotificationListenerService() {
             CarPlayback(PlaybackState.STATE_NONE, -1, 0f, 0)
         }
         CarHub.publishNow(Frame.Now(track, playback, volume()))
-        if (track != null && meta != null) publishArt(track, meta)
+        // Обложку кадром не шлём: на Teyes посредник Bluetooth (gocsdk) рвёт канал на кадрах
+        // в десятки КБ, даже порциями. Телефон скачивает обложку сам по ссылке из трека.
+        if (SEND_ART && track != null && meta != null) publishArt(track, meta)
     }
 
     /** Обложка из сессии — отдельным кадром и только когда она поменялась. */
@@ -184,9 +191,15 @@ class CarListener : NotificationListenerService() {
             Frame.PREVIOUS -> key(c, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             Frame.STOP -> key(c, KeyEvent.KEYCODE_MEDIA_STOP)
             Frame.SEEK -> if (c != null) {
-                runCatching { c.transportControls.seekTo(cmd.arg) }
-                // SkLane (media3) seekTo от посторонних не принимает — добираем клавишами перемотки.
-                seeker?.seek(c, cmd.arg)
+                seeker?.cancel()
+                if (exact?.seekTo(cmd.arg) == true) {
+                    Log.i(CarApp.TAG, "seek ${cmd.arg} exact")
+                } else {
+                    Log.i(CarApp.TAG, "seek ${cmd.arg} by keys")
+                    runCatching { c.transportControls.seekTo(cmd.arg) }
+                    // SkLane (media3) seekTo от посторонних не принимает — добираем клавишами перемотки.
+                    seeker?.seek(c, cmd.arg)
+                }
             }
             Frame.VOLUME_SET -> {
                 val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
@@ -225,6 +238,7 @@ class CarListener : NotificationListenerService() {
 
     companion object {
         private const val TICK_MS = 15_000L
+        private const val SEND_ART = false
         private const val ART_SIZE = 320
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
         private val DEAD_STATES = setOf(PlaybackState.STATE_NONE, PlaybackState.STATE_STOPPED, PlaybackState.STATE_ERROR)

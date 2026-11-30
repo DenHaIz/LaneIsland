@@ -100,13 +100,13 @@ object LinkServer {
             socket.outputStream,
             socket,
             onFrame = { frame -> if (frame is Frame.Command) CarHub.commands?.invoke(frame) },
-            onClosed = {
+            onClosed = { cause ->
                 if (channel === ch) {
                     channel = null
                     CarHub.sink = null
                     CarHub.update { it.copy(phone = null) }
-                    Log.i(CarApp.TAG, "phone disconnected")
                 }
+                Log.i(CarApp.TAG, "phone disconnected: ${cause?.let { "${it.javaClass.simpleName}: ${it.message}" } ?: "closed"}")
             },
         )
         channel = ch

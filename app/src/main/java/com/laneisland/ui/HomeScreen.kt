@@ -267,16 +267,21 @@ fun HomeScreen() {
                                 color = colors.textSecondary,
                                 modifier = Modifier.padding(bottom = 4.dp),
                             )
-                            val chosen = bonded.filter { it.address == settings.carAddress }
+                            // Закреплённая — всегда первой; выбранная прячет остальные, пока не нажали «Все».
+                            val pinned = settings.carPinned
+                            val ordered = bonded.sortedBy { it.address != pinned }
+                            val chosen = ordered.filter { it.address == settings.carAddress }
                                 .takeIf { it.isNotEmpty() && !showAllDevices }
-                            val cars = bonded.filter { it.car }
-                            val visible = chosen ?: if (showAllDevices || cars.isEmpty()) bonded else cars
+                            val cars = ordered.filter { it.car || it.address == pinned }
+                            val visible = chosen ?: if (showAllDevices || cars.isEmpty()) ordered else cars
                             visible.forEach { device ->
                                 val address = device.address
                                 val selected = settings.carAddress == address
+                                val isPinned = pinned == address
                                 ToggleRow(
-                                    title = device.name,
+                                    title = if (isPinned) "\uD83D\uDCCC ${device.name}" else device.name,
                                     status = when {
+                                        !selected && isPinned -> tr("Закреплена · выключено", "Pinned · off")
                                         !selected -> tr("Выключено", "Off")
                                         status.car?.connected == true -> tr("На связи", "Connected")
                                         else -> tr("Ждём магнитолу: Bluetooth и LaneIsland Car на ней", "Waiting for the head unit: Bluetooth and LaneIsland Car on it")
@@ -287,6 +292,38 @@ fun HomeScreen() {
                                         showAllDevices = false
                                     },
                                 )
+                            }
+                            val active = bonded.firstOrNull { it.address == settings.carAddress }
+                            if (active != null) {
+                                ToggleRow(
+                                    title = tr("Закрепить в списке", "Pin in the list"),
+                                    status = if (pinned == active.address) {
+                                        tr("${active.name} всегда первой", "${active.name} always comes first")
+                                    } else {
+                                        tr("Чтобы магнитола не терялась среди устройств", "So the head unit doesn't get lost among devices")
+                                    },
+                                    checked = pinned == active.address,
+                                    onChange = { on -> LaneApp.prefs.update { it.copy(carPinned = if (on) active.address else null) } },
+                                )
+                                ToggleRow(
+                                    title = tr("Автоподключение", "Auto-connect"),
+                                    status = if (settings.carAutoConnect) {
+                                        tr("Как только телефон соединится с магнитолой по Bluetooth", "As soon as the phone connects to the head unit over Bluetooth")
+                                    } else {
+                                        tr("Только кнопкой «Подключить»", "Only with the Connect button")
+                                    },
+                                    checked = settings.carAutoConnect,
+                                    onChange = { on -> LaneApp.prefs.update { it.copy(carAutoConnect = on) } },
+                                )
+                                if (status.car?.connected != true) {
+                                    StatusRow(
+                                        title = tr("Подключить сейчас", "Connect now"),
+                                        status = tr("Телефон рядом с магнитолой и соединён с ней по Bluetooth", "The phone is near the head unit and connected over Bluetooth"),
+                                        readiness = Readiness.Optional,
+                                        action = tr("Подключить", "Connect"),
+                                        onAction = { LaneListener.instance?.connectCarNow() },
+                                    )
+                                }
                             }
                             if (visible.size < bonded.size) {
                                 StatusRow(

@@ -3,7 +3,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val appVersionName = "0.4"
+val appVersionName = "0.5"
 
 // Приложение для магнитолы: отдаёт телефону, что играет, и выполняет его команды.
 // Своё имя пакета — маскироваться на магнитоле не под кого.
@@ -15,7 +15,7 @@ android {
         applicationId = "com.laneisland.car"
         minSdk = 34
         targetSdk = 36
-        versionCode = 4
+        versionCode = 5
         versionName = appVersionName
     }
 

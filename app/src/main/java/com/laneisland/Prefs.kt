@@ -23,6 +23,10 @@ data class Settings(
     val collapseAfterSec: Int = 20,
     /** Bluetooth-адрес магнитолы с LaneIsland Car; `null` — пульт магнитолы выключен. */
     val carAddress: String? = null,
+    /** Закреплённая магнитола: стоит первой в списке, даже когда пульт выключен. */
+    val carPinned: String? = null,
+    /** Подключаться к магнитоле самому, как только телефон соединился с ней по Bluetooth. */
+    val carAutoConnect: Boolean = true,
 )
 
 /** Настройки в SharedPreferences: их мало, а читать их нужно синхронно из сервисов. */
@@ -42,6 +46,8 @@ class Prefs(context: Context) {
             .putBoolean(KEY_HIDE_ON_PAUSE, next.hideOnPause)
             .putInt(KEY_COLLAPSE, next.collapseAfterSec)
             .putString(KEY_CAR, next.carAddress)
+            .putString(KEY_CAR_PINNED, next.carPinned)
+            .putBoolean(KEY_CAR_AUTO, next.carAutoConnect)
             .apply()
         state.value = next
     }
@@ -53,6 +59,8 @@ class Prefs(context: Context) {
         hideOnPause = sp.getBoolean(KEY_HIDE_ON_PAUSE, true),
         collapseAfterSec = sp.getInt(KEY_COLLAPSE, 20),
         carAddress = sp.getString(KEY_CAR, null),
+        carPinned = sp.getString(KEY_CAR_PINNED, null),
+        carAutoConnect = sp.getBoolean(KEY_CAR_AUTO, true),
     )
 
     private companion object {
@@ -62,5 +70,7 @@ class Prefs(context: Context) {
         const val KEY_HIDE_ON_PAUSE = "hide_on_pause"
         const val KEY_COLLAPSE = "collapse_after_sec"
         const val KEY_CAR = "car_address"
+        const val KEY_CAR_PINNED = "car_pinned"
+        const val KEY_CAR_AUTO = "car_auto_connect"
     }
 }

@@ -1,7 +1,7 @@
 # LaneIsland — передача дел
 
-Состояние на 30.11.2026. Последний релиз — [v0.5](https://github.com/DenHaIz/LaneIsland/releases/tag/v0.5).
-Собрана **0.6** (в `dist/`: `LaneIsland-poweramp-0.6.apk`, `LaneIsland-Car-0.6.apk`) — на устройствах ещё не проверена.
+Состояние на 30.11.2026. Последний релиз — [v0.6](https://github.com/DenHaIz/LaneIsland/releases/tag/v0.6):
+`LaneIsland-0.6.apk` (телефон, вариант `poweramp`) и `LaneIsland-Car-0.6.apk` (магнитола); на устройствах ещё не проверен.
 
 ## Что это
 

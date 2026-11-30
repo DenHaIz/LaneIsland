@@ -2,31 +2,32 @@
 
 Плеер **SkLane** в **Origin Island** (vivo / iQOO, OriginOS 7) — нативным системным плеером,
 как у Spotify или Яндекс Музыки: капсула с обложкой и эквалайзером, раскрытый плеер с прогрессом
-и кнопками, плеер на экране блокировки, в AOD и в Control Panel.
+и кнопками, та же карточка на экране блокировки и в шторке.
 
 *English below.*
 
 ## Как это работает
 
-Origin Island показывает нативный плеер только для приложений из своего белого списка, причём
-смотрит на uid, который реально выводит звук. LaneIsland — мост:
+Origin Island показывает нативный плеер только для приложений из своего белого списка и следит
+за тем, какое приложение реально выводит звук. LaneIsland — мост:
 
 1. Ставится под именем пакета музыкального приложения из белого списка vivo (см. варианты ниже).
-2. Через доступ к уведомлениям находит медиа-сессию SkLane и **зеркалирует** её в свою
-   `MediaSession`: название, исполнитель, обложка, длительность, позиция, скорость, кнопки.
-3. Все команды из острова, экрана блокировки и гарнитуры уходят обратно в SkLane.
-4. Пока музыка играет, крутится беззвучный зацикленный поток — для системы мост «звучит»,
-   и остров не гаснет. Аудиофокус не запрашивается, SkLane не прерывается.
-5. Тап по острову открывает SkLane.
+2. Через доступ к уведомлениям находит медиа-сессию SkLane и **зеркалирует** её в свою:
+   название, исполнитель, обложка, длительность, позиция.
+3. Кнопки острова, экрана блокировки и гарнитуры уходят обратно в SkLane медиа-клавишами.
+   Перемотка по шкале набирается клавишами «вперёд» и «назад», точность — ±2,5 с.
+4. Пока музыка играет, звучит беззвучный зацикленный поток — для системы мост «играет», и остров
+   держится. Аудиофокус не запрашивается, SkLane не прерывается.
+5. Если SkLane не положил обложку в сессию, мост скачивает её по ссылке, которую даёт сам плеер.
+6. Тап по острову открывает SkLane.
 
-Из уведомлений берётся только обложка трека из карточки плеера. Интернет нужен только чтобы
-скачать обложку по ссылке, которую даёт сам плеер.
+Из уведомлений берётся только обложка трека из карточки плеера. Интернет нужен только для обложек.
 
 ## Варианты сборки
 
 Код у всех один, отличается только имя пакета. Origin Player пускает в остров только пакеты
-из белого списка, прошитого в системе. Для Spotify, JOOX и штатной музыки vivo он использует
-свои протоколы, поэтому нужен пакет, который он обслуживает через обычную медиа-сессию.
+из белого списка, прошитого в системе, а для Spotify, JOOX и штатной музыки vivo использует свои
+протоколы. Поэтому нужен пакет, который он обслуживает через обычную медиа-сессию.
 
 | Вариант | Пакет | Для какой прошивки |
 |---|---|---|
@@ -57,15 +58,24 @@ Origin Island показывает нативный плеер только дл
 - **Сворачивать плеер** — раскрытый плеер сам сворачивается в капсулу через 10, 20 или 30 секунд
   без нажатий (или никогда).
 - **Удерживать остров** — беззвучный поток всё время воспроизведения. Если выключить, будут
-  только короткие импульсы при старте (на части прошивок остров тогда пропадает).
+  только короткие импульсы при старте (остров тогда может пропадать).
 - **Прятать при звонке** — во время звонка и в режиме автомобиля плеер из острова убирается.
+
+## Ограничения
+
+- Перемотка точна до ±2,5 с: другой способ сменить позицию SkLane от постороннего приложения
+  не принимает.
+- После паузы дольше 5 секунд кнопка «play» на наушниках может включить не SkLane, а плеер,
+  который выберет система.
+- Лайк и повтор из SkLane в острове не показываются.
 
 ## Если остров не появляется
 
 ```bash
 adb shell dumpsys media_session
 ```
-Сессия `LaneIsland` должна быть `active=true`, `state=3` (PLAYING).
+Сессия `LaneIsland` должна быть `active=true`, `state=3` (PLAYING), `flags=3`, а `controllers`
+больше двух — значит, Origin Player к ней подключился.
 
 ```bash
 adb shell dumpsys audio
@@ -73,12 +83,12 @@ adb shell dumpsys audio
 В `playback configurations` должен быть трек uid моста в состоянии `started`.
 
 ```bash
-adb logcat -s LaneIsland
+adb shell settings get secure current_island_state
 ```
+`0` — острова нет, `2` — капсула, `4` — раскрытый плеер.
 
-У сессии моста должно быть `flags=3`, а число `controllers` — больше двух: значит, Origin Player
-к ней подключился. Если сессия и трек есть, а Origin Player не подключается, этого пакета нет
-в белом списке вашей прошивки — попробуйте другой вариант сборки.
+Если сессия и трек есть, а Origin Player к сессии не подключается, этого пакета нет в белом
+списке вашей прошивки — попробуйте другой вариант сборки.
 
 ## Сборка
 
@@ -100,17 +110,21 @@ APK всех вариантов появятся в `dist/`. Скриншоты 
 LaneIsland shows the **SkLane** player in vivo's **Origin Island** (OriginOS 7) as the native
 system player, the same way Spotify looks there.
 
-It installs under the package name of a music app that OriginOS whitelists. It then mirrors
-SkLane's media session into its own session and forwards every command back to SkLane. A
-silent looping stream keeps the island alive while music plays; it doesn't take audio focus,
-so SkLane isn't interrupted.
+It installs under the package name of a music app that OriginOS whitelists, mirrors SkLane's
+media session into its own and sends every command back to SkLane as media keys. A silent looping
+stream keeps the island alive while music plays; it doesn't take audio focus, so SkLane isn't
+interrupted. Seeking from the island is done with fast-forward/rewind keys, accurate to ±2.5 s.
 
 **Setup:**
 1. Install `LaneIsland-0.3.apk` from Releases (global OriginOS 7; it uses Poweramp's package
    name, so the real Poweramp must not be installed). Other variants build from source.
 2. In the app, grant notification access and unrestricted battery, and allow auto-start.
+   Usage access is optional: with it, the island hides while SkLane is open.
 3. Start music in SkLane.
 
-The app UI is in Russian or English, following the system language. The app has no internet
-access except to download cover art from the player's own links; from notifications it only
-takes the cover art of the player's card.
+Settings: hide the island 5 s after pausing, collapse the expanded player after 10/20/30 s
+without taps, mirror any player, hide during calls.
+
+The app UI is in Russian or English, following the system language. Internet is used only to
+download cover art from the player's own links; from notifications it only takes the cover art of
+the player's card.

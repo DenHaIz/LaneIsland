@@ -23,9 +23,13 @@ class ExactSeek(private val context: Context, private val looper: Looper) {
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
 
-    /** Подключиться к плееру [packageName] (или отключиться, если `null`). Повторный вызов с тем же пакетом ничего не делает. */
+    /**
+     * Подключиться к плееру [packageName] (или отключиться, если `null`). Повторный вызов с тем же
+     * пакетом ничего не делает, пока связь жива или устанавливается: плеер перезапустился — переподключаемся.
+     */
     fun attach(packageName: String?) {
-        if (packageName == pkg) return
+        val alive = controller?.isConnected == true || future?.isDone == false
+        if (packageName == pkg && (packageName == null || alive)) return
         release()
         pkg = packageName
         packageName ?: return
@@ -47,7 +51,12 @@ class ExactSeek(private val context: Context, private val looper: Looper) {
     /** `false` — точная перемотка недоступна. */
     fun seekTo(positionMs: Long): Boolean {
         val c = controller ?: return false
-        if (!c.isConnected || !c.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return false
+        if (!c.isConnected) {
+            // Плеер перезапускался — к следующей перемотке связь уже будет.
+            attach(pkg)
+            return false
+        }
+        if (!c.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return false
         c.seekTo(positionMs)
         return true
     }

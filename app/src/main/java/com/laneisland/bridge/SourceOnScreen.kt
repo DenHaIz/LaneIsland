@@ -5,6 +5,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.os.Handler
+import android.os.PowerManager
 import android.os.Process
 
 /**
@@ -18,6 +19,7 @@ import android.os.Process
 class SourceOnScreen(private val context: Context, private val handler: Handler, private val onChange: () -> Unit) {
 
     private val usage = context.getSystemService(UsageStatsManager::class.java)
+    private val power = context.getSystemService(PowerManager::class.java)
     private var pkg: String? = null
     private var watching = false
     private var lastQueryAt = 0L
@@ -29,6 +31,11 @@ class SourceOnScreen(private val context: Context, private val handler: Handler,
     private val poll = object : Runnable {
         override fun run() {
             if (!watching) return
+            // Экран погашен — плеер на нём быть не может; события не теряются, их заберёт следующий запрос.
+            if (power?.isInteractive == false) {
+                handler.postDelayed(this, SCREEN_OFF_POLL_MS)
+                return
+            }
             update()
             handler.postDelayed(this, POLL_MS)
         }
@@ -87,6 +94,7 @@ class SourceOnScreen(private val context: Context, private val handler: Handler,
 
     companion object {
         private const val POLL_MS = 500L
+        private const val SCREEN_OFF_POLL_MS = 3_000L
         private const val LOOKBACK_MS = 30 * 60_000L
 
         fun hasAccess(context: Context): Boolean {

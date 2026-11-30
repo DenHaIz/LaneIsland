@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laneisland.link.Frame
@@ -92,6 +93,9 @@ private fun CarScreen() {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
     }
     val bluetooth = remember(resumes) { LinkService.canConnect(context) }
+    val overlay = remember(resumes) { Settings.canDrawOverlays(context) }
+    val notifications = remember(resumes) { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { resumes++ }
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) LinkService.start(context)
         resumes++
@@ -139,6 +143,35 @@ private fun CarScreen() {
                     )
                 }
                 Section {
+                    Line(
+                        tr("Ссылки с телефона", "Links from the phone"),
+                        when {
+                            overlay -> tr("«Поделиться» → LaneIsland на телефоне сразу открывает трек в Lane", "Share → LaneIsland on the phone opens the track in Lane right away")
+                            notifications -> tr("Без «поверх других окон» ссылка придёт уведомлением — нажмите его", "Without \"display over other apps\" the link arrives as a notification — tap it")
+                            else -> tr("Разрешите показ поверх других окон, чтобы треки с телефона открывались сами", "Allow display over other apps so tracks from the phone open by themselves")
+                        },
+                        when {
+                            overlay -> Ok
+                            notifications -> Idle
+                            else -> Needed
+                        },
+                        action = when {
+                            overlay -> null
+                            !notifications -> tr("Уведомления", "Notifications")
+                            else -> tr("Разрешить", "Allow")
+                        },
+                    ) {
+                        if (!overlay && notifications) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, "package:${context.packageName}".toUri())
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                )
+                            }
+                        } else {
+                            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
                     Line(tr("Сейчас играет", "Now playing"), nowText(status.now), if (status.now?.track != null) Ok else Idle)
                 }
             }

@@ -18,6 +18,12 @@ object Motion {
     /** Быстрые мелкие изменения: цвет, прозрачность. */
     fun <T> snappy(): SpringSpec<T> = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 900f)
 
+    /** «Отстающий» край жидкого индикатора — даёт эффект растяжения капли. */
+    fun <T> lagging(): SpringSpec<T> = spring(dampingRatio = 0.8f, stiffness = 180f)
+
+    /** «Ведущий» край жидкого индикатора. */
+    fun <T> leading(): SpringSpec<T> = spring(dampingRatio = 0.75f, stiffness = 700f)
+
     /** Раскрытие острова: чуть упругое, как у системного. */
     fun <T> island(): SpringSpec<T> = spring(dampingRatio = 0.74f, stiffness = 380f)
 }

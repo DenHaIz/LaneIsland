@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.core.graphics.Insets
@@ -20,6 +21,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.laneisland.bridge.BridgeState
 import com.laneisland.bridge.BridgeStatus
+import com.laneisland.bridge.CarStatus
 import com.laneisland.bridge.NowPlaying
 import com.laneisland.ui.HomeScreen
 import com.laneisland.ui.theme.LaneTheme
@@ -35,7 +37,8 @@ import org.robolectric.annotation.GraphicsMode
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "ru-w400dp-h1300dp-xxhdpi")
+// Экран пользователя: 1216×2640, 6,3″ — около 405×880 dp при xxhdpi.
+@Config(sdk = [35], qualifiers = "ru-w405dp-h880dp-xxhdpi")
 class ScreenshotTest {
 
     @get:Rule
@@ -92,6 +95,11 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(2_000)
     }
 
+    private fun open(text: String) {
+        compose.onNodeWithText(text, substring = true).performClick()
+        compose.mainClock.advanceTimeBy(2_000)
+    }
+
     private fun shot(name: String) = compose.onRoot().captureRoboImage("build/outputs/roborazzi/$name.png")
 
     @Test
@@ -114,7 +122,33 @@ class ScreenshotTest {
     }
 
     @Test
-    @Config(qualifiers = "en-w400dp-h1300dp-xxhdpi")
+    fun carRu() {
+        render(
+            playing().copy(
+                nowPlaying = playing().nowPlaying?.copy(remote = true, appLabel = "Lane"),
+                car = CarStatus(connected = true, name = "Teyes-BT", volume = 18, volumeMax = 40),
+            ),
+        )
+        expand()
+        shot("6_car_expanded_ru")
+    }
+
+    @Test
+    fun setupSheetRu() {
+        render(playing())
+        open("Нужно")
+        shot("7_setup_sheet_ru")
+    }
+
+    @Test
+    fun carSheetRu() {
+        render(playing())
+        open("Пульт магнитолы")
+        shot("8_car_sheet_ru")
+    }
+
+    @Test
+    @Config(qualifiers = "en-w405dp-h880dp-xxhdpi")
     fun expandedEn() {
         render(playing(playing = false))
         expand()
@@ -122,7 +156,7 @@ class ScreenshotTest {
     }
 
     @Test
-    @Config(qualifiers = "ru-w320dp-h1500dp-xhdpi")
+    @Config(qualifiers = "ru-w360dp-h640dp-xhdpi")
     fun narrowRu() {
         render(playing())
         expand()

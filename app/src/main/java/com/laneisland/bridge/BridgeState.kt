@@ -39,7 +39,13 @@ enum class Quiet { Call, Car }
 
 /** Связь с магнитолой: [connected] = false — выбрана, но сейчас не на связи. */
 @Immutable
-data class CarStatus(val connected: Boolean, val name: String?)
+data class CarStatus(
+    val connected: Boolean,
+    val name: String?,
+    /** Громкость музыки на магнитоле; -1 — неизвестна. */
+    val volume: Int = -1,
+    val volumeMax: Int = 0,
+)
 
 /** Почему остров сейчас спрятан, хотя плеер есть. */
 enum class Hidden { Paused, SourceOnScreen }

@@ -34,7 +34,8 @@ import com.laneisland.link.Link
  * Без разрешения BLUETOOTH_CONNECT сервер не стартует ([start]), а его отзыв перезапускает
  * процесс — поэтому проверок у каждого вызова нет.
  */
-@SuppressLint("MissingPermission")
+// Контекст здесь — только applicationContext: он живёт столько же, сколько процесс.
+@SuppressLint("MissingPermission", "StaticFieldLeak")
 object LinkServer {
     @Volatile
     private var acceptThread: Thread? = null
@@ -43,14 +44,20 @@ object LinkServer {
     @Volatile
     private var channel: FrameChannel? = null
     private var adapter: BluetoothAdapter? = null
+    private var app: Context? = null
 
-    /** Bluetooth включили — сервер поднимается сразу, не дожидаясь очередной попытки. */
+    /**
+     * Bluetooth выключают или стек перезапустился (в слепке магнитолы — «CRASH → RESTARTED»): старый
+     * серверный сокет мог остаться висеть в accept() навсегда — закрываем его, и сервер поднимается заново.
+     */
     private val btReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED &&
-                intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1) == BluetoothAdapter.STATE_ON
-            ) {
-                acceptThread?.interrupt()
+            if (intent.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_ON -> {
+                    runCatching { server?.close() }
+                    acceptThread?.interrupt()
+                }
             }
         }
     }
@@ -59,6 +66,7 @@ object LinkServer {
     fun start(context: Context) {
         if (acceptThread != null || !LinkService.canConnect(context)) return
         val app = context.applicationContext
+        this.app = app
         adapter = app.getSystemService(BluetoothManager::class.java)?.adapter
         app.registerReceiver(btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED), Context.RECEIVER_EXPORTED)
         acceptThread = Thread({ acceptLoop() }, "car-link-accept").apply { isDaemon = true; start() }
@@ -99,7 +107,13 @@ object LinkServer {
             socket.inputStream,
             socket.outputStream,
             socket,
-            onFrame = { frame -> if (frame is Frame.Command) CarHub.commands?.invoke(frame) },
+            onFrame = { frame ->
+                when (frame) {
+                    is Frame.Command -> CarHub.commands?.invoke(frame)
+                    is Frame.Open -> app?.let { ch.send(LinkOpener.open(it, frame.url)) }
+                    else -> Unit
+                }
+            },
             onClosed = { cause ->
                 if (channel === ch) {
                     channel = null
@@ -110,13 +124,15 @@ object LinkServer {
             },
         )
         channel = ch
-        CarHub.sink = { frame -> ch.send(frame) }
-        CarHub.update { it.copy(phone = name) }
         ch.start("car-link-read")
         Log.i(CarApp.TAG, "phone connected: $name")
         ch.send(Frame.Hello(Link.VERSION, adapter?.name ?: "car"))
         CarHub.status.value.now?.let(ch::send)
         CarHub.lastArt?.let(ch::send)
+        CarHub.sink = { frame -> ch.send(frame) }
+        CarHub.update { it.copy(phone = name) }
+        // Снимок выше мог устареть, пока подключались, — слушатель соберёт и отправит свежий.
+        CarHub.republish?.invoke()
     }
 
     private const val RETRY_MS = 10_000L

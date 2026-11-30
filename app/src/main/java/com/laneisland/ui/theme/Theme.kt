@@ -43,6 +43,10 @@ data class LaneColors(
     val island: Color = Brand.Island,
     /** Кромка острова: на тёмном фоне иначе чёрная пилюля сливается с ним. */
     val islandRim: Color,
+    /** Затемнение под листом. */
+    val scrim: Color = Color.Black.copy(alpha = 0.5f),
+    /** Фон листа: почти непрозрачный, чтобы текст читался поверх любого фона. */
+    val sheet: Color = Color(0xFF15161F).copy(alpha = 0.97f),
     val ambient: List<Color> = listOf(Brand.Violet, Brand.Cyan, Brand.Pink),
 )
 
@@ -68,6 +72,8 @@ object Shapes {
     val Panel = RoundedCornerShape(32.dp)
     val Pill = RoundedCornerShape(percent = 50)
     val Chip = RoundedCornerShape(16.dp)
+    val Tile = RoundedCornerShape(22.dp)
+    val Sheet = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp, bottomStart = 28.dp, bottomEnd = 28.dp)
 }
 
 private val LocalLaneColors = staticCompositionLocalOf { DarkColors }

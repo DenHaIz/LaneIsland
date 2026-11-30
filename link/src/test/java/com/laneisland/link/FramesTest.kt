@@ -55,6 +55,8 @@ class FramesTest {
         assertEquals(Frame.Hello(Link.VERSION, "Teyes-BT"), roundTrip(Frame.Hello(Link.VERSION, "Teyes-BT")))
         assertEquals(Frame.Command(Frame.SEEK, 95_000), roundTrip(Frame.Command(Frame.SEEK, 95_000)))
         assertEquals(Frame.Ping, roundTrip(Frame.Ping))
+        assertEquals(Frame.Open("https://sk-lane.com/share/t/42"), roundTrip(Frame.Open("https://sk-lane.com/share/t/42")))
+        assertEquals(Frame.Opened("lane://share/x", false, "blocked"), roundTrip(Frame.Opened("lane://share/x", false, "blocked")))
     }
 
     @Test

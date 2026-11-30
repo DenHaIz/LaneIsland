@@ -59,6 +59,12 @@ sealed interface Frame {
     /** Проверка канала: обрыв Bluetooth иначе заметен только при следующей записи. */
     data object Ping : Frame
 
+    /** Телефон → магнитола: открыть ссылку Lane (трек, альбом, плейлист) в Lane на магнитоле. */
+    data class Open(val url: String) : Frame
+
+    /** Магнитола → телефон: чем кончилось [Open]. [ok] = false — ссылку не открыть ([reason]). */
+    data class Opened(val url: String, val ok: Boolean, val reason: String = "") : Frame
+
     companion object {
         const val PLAY = 1
         const val PAUSE = 2
@@ -84,6 +90,8 @@ object FrameCodec {
     private const val ART: Byte = 3
     private const val COMMAND: Byte = 4
     private const val PING: Byte = 5
+    private const val OPEN: Byte = 6
+    private const val OPENED: Byte = 7
 
     fun write(out: DataOutputStream, frame: Frame) {
         val body = ByteArrayOutputStream()
@@ -126,6 +134,16 @@ object FrameCodec {
                 COMMAND
             }
             Frame.Ping -> PING
+            is Frame.Open -> {
+                d.writeStr(frame.url)
+                OPEN
+            }
+            is Frame.Opened -> {
+                d.writeStr(frame.url)
+                d.writeBoolean(frame.ok)
+                d.writeStr(frame.reason)
+                OPENED
+            }
         }
         d.flush()
         val bytes = body.toByteArray()
@@ -174,6 +192,8 @@ object FrameCodec {
             }
             COMMAND -> Frame.Command(d.readInt(), d.readLong())
             PING -> Frame.Ping
+            OPEN -> Frame.Open(d.readStr())
+            OPENED -> Frame.Opened(d.readStr(), d.readBoolean(), d.readStr())
             else -> null
         }
     }

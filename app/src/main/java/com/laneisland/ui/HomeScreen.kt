@@ -10,18 +10,27 @@ import android.view.KeyEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -35,13 +44,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.laneisland.LaneApp
+import com.laneisland.Settings as LaneSettings
 import com.laneisland.bridge.BridgeState
 import com.laneisland.bridge.BridgeStatus
 import com.laneisland.bridge.Hidden
@@ -50,19 +62,34 @@ import com.laneisland.bridge.LaneListener
 import com.laneisland.bridge.Quiet
 import com.laneisland.bridge.SourceOnScreen
 import com.laneisland.keepalive.Rebind
+import com.laneisland.remote.BondedDevice
 import com.laneisland.remote.CarLink
+import com.laneisland.ui.components.ActionRow
 import com.laneisland.ui.components.AmbientBackground
-import com.laneisland.ui.components.ChoiceRow
+import com.laneisland.ui.components.IconToggle
+import com.laneisland.ui.components.LiquidSegmented
+import com.laneisland.ui.components.PillButton
 import com.laneisland.ui.components.Readiness
-import com.laneisland.ui.components.SectionCard
-import com.laneisland.ui.components.StatusRow
-import com.laneisland.ui.components.ToggleRow
+import com.laneisland.ui.components.Sheet
+import com.laneisland.ui.components.ToggleTile
+import com.laneisland.ui.components.ValueSlider
 import com.laneisland.ui.components.balanced
+import com.laneisland.ui.components.bouncyClickable
+import com.laneisland.ui.glass.FrostedCard
 import com.laneisland.ui.i18n.tr
+import com.laneisland.ui.theme.DuoIcon
+import com.laneisland.ui.theme.DuoIcons
 import com.laneisland.ui.theme.LaneTheme
 import com.laneisland.ui.theme.Motion
+import com.laneisland.ui.theme.Shapes
 
-/** Единственный экран: живой остров, готовность и три настройки. */
+private enum class Panel { Setup, Car }
+
+/**
+ * Единственный экран, без прокрутки на телефоне 6,3″ (≈405×880 dp): сверху остров, снизу — под
+ * большим пальцем — магнитола, сворачивание и четыре плитки-переключателя. Редкое (разрешения,
+ * выбор магнитолы) — в листах, которые открываются кнопками.
+ */
 @Composable
 fun HomeScreen() {
     val context = LocalContext.current
@@ -80,286 +107,447 @@ fun HomeScreen() {
     var btAsked by remember { mutableIntStateOf(0) }
     val btGranted = remember(resumes, btAsked) { CarLink.hasPermission(context) }
     val bonded = remember(resumes, btAsked) { CarLink.bonded(context) }
-    var showAllDevices by remember { mutableStateOf(false) }
     val askBluetooth = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { btAsked++ }
+    var panel by remember { mutableStateOf<Panel?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         AmbientBackground(colors = colors.ambient, seed = 7L, modifier = Modifier.fillMaxSize())
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .safeDrawingPadding()
-                .padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()) {
+            // Крупный шрифт или маленький экран — тогда уж прокрутка, чем обрезанные кнопки.
+            val compact = maxHeight < 700.dp
             Column(
-                Modifier.widthIn(max = 560.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                Modifier
+                    .fillMaxSize()
+                    .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Spacer(Modifier.height(18.dp))
-                Column(Modifier.padding(horizontal = 4.dp)) {
-                    Text("LaneIsland", style = MaterialTheme.typography.displaySmall, color = colors.textPrimary)
-                    Text(
-                        tr("Плеер SkLane в Origin Island", "SkLane player in Origin Island"),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.textSecondary,
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-
-                IslandPreview(
-                    now = status.nowPlaying,
-                    onCommand = { command -> sendCommand(command, status) },
-                )
-                AnimatedContent(
-                    targetState = caption(status, checks.listenerAccess, settings.anyPlayer),
-                    transitionSpec = { fadeIn(Motion.soft()) togetherWith fadeOut(Motion.snappy()) },
-                    label = "caption",
-                    modifier = Modifier.fillMaxWidth(),
-                ) { text ->
-                    Text(
-                        text,
-                        style = MaterialTheme.typography.labelMedium.balanced(),
-                        color = colors.textSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-
-                SectionCard(tr("Готовность", "Setup")) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        StatusRow(
-                            title = tr("Доступ к уведомлениям", "Notification access"),
-                            status = if (checks.listenerAccess) {
-                                tr("Есть — видим сессию плеера", "Granted — the player's session is visible")
-                            } else {
-                                tr("Нужен, чтобы видеть плеер и брать обложку из его карточки", "Needed to see the player and take the cover from its card")
-                            },
-                            readiness = if (checks.listenerAccess) Readiness.Ok else Readiness.Needed,
-                            action = tr("Выдать", "Grant"),
-                            onAction = { Checks.openListenerSettings(context) },
-                        )
-                        StatusRow(
-                            title = tr("Батарея без ограничений", "Unrestricted battery"),
-                            status = if (checks.battery) {
-                                tr("Система не усыпит мост", "The system won't put the bridge to sleep")
-                            } else {
-                                tr("Иначе остров пропадёт через пару минут", "Otherwise the island disappears in a few minutes")
-                            },
-                            readiness = if (checks.battery) Readiness.Ok else Readiness.Needed,
-                            action = tr("Снять", "Allow"),
-                            onAction = { Checks.openBattery(context) },
-                        )
-                        StatusRow(
-                            title = tr("История использования", "Usage access"),
-                            status = if (checks.usageAccess) {
-                                tr("Остров прячется, пока SkLane открыт", "The island hides while SkLane is open")
-                            } else {
-                                tr("Чтобы остров прятался, пока SkLane открыт", "So the island hides while SkLane is open")
-                            },
-                            readiness = if (checks.usageAccess) Readiness.Ok else Readiness.Optional,
-                            action = tr("Выдать", "Grant"),
-                            onAction = { Checks.openUsageAccess(context) },
-                        )
-                        StatusRow(
-                            title = tr("Автозапуск", "Auto-start"),
-                            status = tr("Разрешите в «Фоновой работе» — мост поднимется после перезагрузки", "Allow it in background settings so the bridge returns after a reboot"),
-                            readiness = Readiness.Optional,
-                            action = tr("Открыть", "Open"),
-                            onAction = { Checks.openAutostart(context) },
-                        )
-                        StatusRow(
-                            title = "SkLane",
-                            status = if (checks.sourceInstalled) {
-                                tr("Установлен", "Installed")
-                            } else {
-                                tr("Не найден — установите плеер", "Not found — install the player")
-                            },
-                            readiness = if (checks.sourceInstalled) Readiness.Ok else Readiness.Needed,
-                            action = null,
-                            onAction = { },
+                Column(
+                    Modifier.widthIn(max = 560.dp).fillMaxWidth().then(if (compact) Modifier else Modifier.weight(1f)),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Header(needed = checks.needed, onClick = { panel = Panel.Setup })
+                    IslandPreview(now = status.nowPlaying, onCommand = { command -> sendCommand(command, status) })
+                    AnimatedContent(
+                        targetState = caption(status, checks.listenerAccess, settings.anyPlayer),
+                        transitionSpec = { fadeIn(Motion.soft()) togetherWith fadeOut(Motion.snappy()) },
+                        label = "caption",
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { text ->
+                        Text(
+                            text,
+                            style = MaterialTheme.typography.labelMedium.balanced(),
+                            color = colors.textSecondary,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                         )
                     }
-                }
-
-                SectionCard(tr("Настройки", "Settings")) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ToggleRow(
-                            title = tr("Любой плеер", "Any player"),
-                            status = if (settings.anyPlayer) {
-                                tr("Любой играющий, кроме уже поддержанных островом", "Any playing app, except ones the island already supports")
-                            } else {
-                                tr("Только SkLane", "SkLane only")
-                            },
-                            checked = settings.anyPlayer,
-                            onChange = { on -> LaneApp.prefs.update { it.copy(anyPlayer = on) } },
-                        )
-                        ToggleRow(
-                            title = tr("Прятать на паузе", "Hide when paused"),
-                            status = if (settings.hideOnPause) {
-                                tr("Через 5 секунд после паузы", "5 seconds after pausing")
-                            } else {
-                                tr("Остров остаётся и на паузе", "The island stays while paused")
-                            },
-                            checked = settings.hideOnPause,
-                            onChange = { on -> LaneApp.prefs.update { it.copy(hideOnPause = on) } },
-                        )
-                        ChoiceRow(
-                            title = tr("Сворачивать плеер", "Collapse the player"),
-                            status = when {
-                                !checks.expandWatch -> tr("Недоступно на этой прошивке", "Not available on this firmware")
-                                settings.collapseAfterSec == 0 -> tr("Раскрытый плеер остаётся, пока его не свернёте", "The expanded player stays until you collapse it")
-                                else -> tr("Через ${settings.collapseAfterSec} с без нажатий", "After ${settings.collapseAfterSec} s without taps")
-                            },
-                            options = listOf(10 to tr("10 с", "10 s"), 20 to tr("20 с", "20 s"), 30 to tr("30 с", "30 s"), 0 to tr("Нет", "Off")),
-                            selected = settings.collapseAfterSec,
-                            onSelect = { sec -> LaneApp.prefs.update { it.copy(collapseAfterSec = sec) } },
-                        )
-                        ToggleRow(
-                            title = tr("Удерживать остров", "Keep the island"),
-                            status = if (settings.continuousAnchor) {
-                                tr("Беззвучный поток, пока играет музыка", "A silent stream while music plays")
-                            } else {
-                                tr("Только короткий импульс при старте", "Only a short pulse on start")
-                            },
-                            checked = settings.continuousAnchor,
-                            onChange = { on -> LaneApp.prefs.update { it.copy(continuousAnchor = on) } },
-                        )
-                        ToggleRow(
-                            title = tr("Прятать при звонке", "Hide during calls"),
-                            status = tr("И в режиме автомобиля", "And in car mode"),
-                            checked = settings.quietInCalls,
-                            onChange = { on -> LaneApp.prefs.update { it.copy(quietInCalls = on) } },
-                        )
-                    }
-                }
-
-                SectionCard(tr("Магнитола", "Head unit")) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (!btGranted) {
-                            StatusRow(
-                                title = tr("Пульт магнитолы", "Head unit remote"),
-                                status = tr(
-                                    "Музыка играет в машине, а остров и кнопки громкости телефона ей управляют. Нужен доступ к Bluetooth",
-                                    "Music plays in the car while the island and the phone's volume keys control it. Needs Bluetooth access",
-                                ),
-                                readiness = Readiness.Optional,
-                                action = tr("Разрешить", "Allow"),
-                                onAction = { askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) },
-                            )
-                        } else if (bonded.isEmpty()) {
-                            StatusRow(
-                                title = tr("Пульт магнитолы", "Head unit remote"),
-                                status = tr("Сначала сопрягите телефон с магнитолой по Bluetooth", "Pair the phone with the head unit over Bluetooth first"),
-                                readiness = Readiness.Optional,
-                                action = null,
-                                onAction = { },
-                            )
-                        } else {
-                            Text(
-                                tr(
-                                    "Выберите магнитолу с LaneIsland Car — пока она играет, в острове её музыка, а кнопки громкости телефона меняют громкость в машине",
-                                    "Pick the head unit running LaneIsland Car — while it plays, the island shows its music and the phone's volume keys change the car's volume",
-                                ),
-                                style = MaterialTheme.typography.labelMedium.balanced(),
-                                color = colors.textSecondary,
-                                modifier = Modifier.padding(bottom = 4.dp),
-                            )
-                            // Закреплённая — всегда первой; выбранная прячет остальные, пока не нажали «Все».
-                            val pinned = settings.carPinned
-                            val ordered = bonded.sortedBy { it.address != pinned }
-                            val chosen = ordered.filter { it.address == settings.carAddress }
-                                .takeIf { it.isNotEmpty() && !showAllDevices }
-                            val cars = ordered.filter { it.car || it.address == pinned }
-                            val visible = chosen ?: if (showAllDevices || cars.isEmpty()) ordered else cars
-                            visible.forEach { device ->
-                                val address = device.address
-                                val selected = settings.carAddress == address
-                                val isPinned = pinned == address
-                                ToggleRow(
-                                    title = if (isPinned) "\uD83D\uDCCC ${device.name}" else device.name,
-                                    status = when {
-                                        !selected && isPinned -> tr("Закреплена · выключено", "Pinned · off")
-                                        !selected -> tr("Выключено", "Off")
-                                        status.car?.connected == true -> tr("На связи", "Connected")
-                                        else -> tr("Ждём магнитолу: Bluetooth и LaneIsland Car на ней", "Waiting for the head unit: Bluetooth and LaneIsland Car on it")
-                                    },
-                                    checked = selected,
-                                    onChange = { on ->
-                                        LaneApp.prefs.update { it.copy(carAddress = if (on) address else null) }
-                                        showAllDevices = false
-                                    },
-                                )
-                            }
-                            val active = bonded.firstOrNull { it.address == settings.carAddress }
-                            if (active != null) {
-                                ToggleRow(
-                                    title = tr("Закрепить в списке", "Pin in the list"),
-                                    status = if (pinned == active.address) {
-                                        tr("${active.name} всегда первой", "${active.name} always comes first")
-                                    } else {
-                                        tr("Чтобы магнитола не терялась среди устройств", "So the head unit doesn't get lost among devices")
-                                    },
-                                    checked = pinned == active.address,
-                                    onChange = { on -> LaneApp.prefs.update { it.copy(carPinned = if (on) active.address else null) } },
-                                )
-                                ToggleRow(
-                                    title = tr("Автоподключение", "Auto-connect"),
-                                    status = if (settings.carAutoConnect) {
-                                        tr("Как только телефон соединится с магнитолой по Bluetooth", "As soon as the phone connects to the head unit over Bluetooth")
-                                    } else {
-                                        tr("Только кнопкой «Подключить»", "Only with the Connect button")
-                                    },
-                                    checked = settings.carAutoConnect,
-                                    onChange = { on -> LaneApp.prefs.update { it.copy(carAutoConnect = on) } },
-                                )
-                                if (status.car?.connected != true) {
-                                    StatusRow(
-                                        title = tr("Подключить сейчас", "Connect now"),
-                                        status = tr("Телефон рядом с магнитолой и соединён с ней по Bluetooth", "The phone is near the head unit and connected over Bluetooth"),
-                                        readiness = Readiness.Optional,
-                                        action = tr("Подключить", "Connect"),
-                                        onAction = { LaneListener.instance?.connectCarNow() },
-                                    )
-                                }
-                            }
-                            if (visible.size < bonded.size) {
-                                StatusRow(
-                                    title = tr("Нет в списке?", "Not listed?"),
-                                    status = tr("Показать все сопряжённые устройства", "Show all paired devices"),
-                                    readiness = Readiness.Optional,
-                                    action = tr("Все", "All"),
-                                    onAction = { showAllDevices = true },
-                                )
-                            }
-                        }
-                    }
-                }
-
-                SectionCard(tr("Совет", "Tip")) {
-                    StatusRow(
-                        title = tr("Два плеера в шторке?", "Two players in the shade?"),
-                        status = tr(
-                            "Скройте уведомления SkLane — управление останется в острове",
-                            "Hide SkLane's notifications — controls stay in the island",
-                        ),
-                        readiness = Readiness.Optional,
-                        action = tr("Открыть", "Open"),
-                        onAction = { Checks.openSourceNotifications(context) },
+                    if (!compact) Spacer(Modifier.weight(1f))
+                    CarCard(
+                        status = status,
+                        settings = settings,
+                        btGranted = btGranted,
+                        bonded = bonded,
+                        onAskBluetooth = { askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+                        onOpen = { panel = Panel.Car },
                     )
+                    CollapseCard(settings = settings, available = checks.expandWatch)
+                    Tiles(settings)
                 }
-
-                Text(
-                    "v${checks.version} · ${context.packageName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textTertiary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 20.dp),
-                )
             }
         }
+
+        Sheet(
+            visible = panel == Panel.Setup,
+            title = tr("Готовность", "Setup"),
+            icon = if (checks.needed == 0) DuoIcons.Shield else DuoIcons.Warning,
+            onDismiss = { panel = null },
+        ) {
+            SetupContent(checks)
+        }
+        Sheet(
+            visible = panel == Panel.Car,
+            title = tr("Магнитола", "Head unit"),
+            icon = DuoIcons.Car,
+            onDismiss = { panel = null },
+        ) {
+            CarContent(
+                status = status,
+                settings = settings,
+                btGranted = btGranted,
+                bonded = bonded,
+                onAskBluetooth = { askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) },
+            )
+        }
+    }
+}
+
+/** Название и кнопка готовности: зелёная — всё выдано, янтарная — сколько ещё нужно. */
+@Composable
+private fun Header(needed: Int, onClick: () -> Unit) {
+    val colors = LaneTheme.colors
+    val tone by animateColorAsState(if (needed == 0) colors.success else colors.warning, Motion.snappy(), label = "ready")
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("LaneIsland", style = MaterialTheme.typography.headlineSmall, color = colors.textPrimary)
+            Text(
+                tr("Плеер SkLane в Origin Island", "SkLane player in Origin Island"),
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.textSecondary,
+            )
+        }
+        Row(
+            Modifier
+                .bouncyClickable(glowColor = tone, glowShape = Shapes.Pill, onClick = onClick)
+                .clip(Shapes.Pill)
+                .background(tone.copy(alpha = 0.14f))
+                .heightIn(min = 44.dp)
+                .padding(start = 10.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            DuoIcon(if (needed == 0) DuoIcons.Shield else DuoIcons.Warning, colors.textPrimary, accent = tone.copy(alpha = 0.7f), size = 22.dp)
+            Text(
+                if (needed == 0) tr("Готово", "Ready") else tr("Нужно: $needed", "Needed: $needed"),
+                style = MaterialTheme.typography.labelLarge,
+                color = colors.textPrimary,
+            )
+        }
+    }
+}
+
+/** Магнитола одной карточкой: кто, на связи ли, громкость ползунком. Тап — лист с настройками. */
+@Composable
+private fun CarCard(
+    status: BridgeStatus,
+    settings: LaneSettings,
+    btGranted: Boolean,
+    bonded: List<BondedDevice>,
+    onAskBluetooth: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val colors = LaneTheme.colors
+    val car = status.car
+    val device = bonded.firstOrNull { it.address == settings.carAddress }
+    val connected = car?.connected == true
+    val tone by animateColorAsState(
+        when {
+            connected -> colors.success
+            device != null -> colors.warning
+            else -> colors.accent
+        },
+        Motion.snappy(),
+        label = "carTone",
+    )
+    FrostedCard(Modifier.fillMaxWidth().bouncyClickable(pressedScale = 0.98f, onClick = onOpen), shape = Shapes.Card) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                DuoIcon(DuoIcons.Car, colors.textPrimary, accent = tone.copy(alpha = 0.6f), size = 28.dp)
+                Spacer(Modifier.size(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        device?.name ?: tr("Пульт магнитолы", "Head unit remote"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        when {
+                            !btGranted -> tr("Музыка в машине, управление с телефона", "Music in the car, control from the phone")
+                            device == null -> tr("Выберите магнитолу с LaneIsland Car", "Pick the head unit running LaneIsland Car")
+                            connected && status.nowPlaying?.remote == true -> tr("На связи · играет ${status.nowPlaying?.appLabel}", "Connected · ${status.nowPlaying?.appLabel} playing")
+                            connected -> tr("На связи", "Connected")
+                            settings.carAutoConnect -> tr("Ждём магнитолу", "Waiting for the head unit")
+                            else -> tr("Не подключена", "Not connected")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                when {
+                    !btGranted -> PillButton(tr("Разрешить", "Allow"), onClick = onAskBluetooth)
+                    device == null -> PillButton(tr("Выбрать", "Pick"), onClick = onOpen)
+                    !connected -> PillButton(tr("Подключить", "Connect")) { LaneListener.instance?.connectCarNow() }
+                }
+            }
+            AnimatedVisibility(
+                visible = connected && (car?.volume ?: -1) >= 0 && (car?.volumeMax ?: 0) > 0,
+                enter = fadeIn(Motion.snappy()) + expandVertically(Motion.soft()),
+                exit = fadeOut(Motion.snappy()) + shrinkVertically(Motion.soft()),
+            ) {
+                ValueSlider(
+                    icon = DuoIcons.Volume,
+                    value = car?.volume ?: 0,
+                    max = car?.volumeMax ?: 0,
+                    label = tr("Громкость в машине", "Car volume"),
+                ) { v -> LaneListener.instance?.setCarVolume(v) }
+            }
+        }
+    }
+}
+
+/** Сворачивание раскрытого плеера — ступенчатый «жидкий» слайдер в одну строку. */
+@Composable
+private fun CollapseCard(settings: LaneSettings, available: Boolean) {
+    val colors = LaneTheme.colors
+    FrostedCard(Modifier.fillMaxWidth(), shape = Shapes.Card) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            DuoIcon(DuoIcons.Timer, colors.textPrimary, accent = colors.accent.copy(alpha = 0.55f), size = 26.dp)
+            Spacer(Modifier.size(10.dp))
+            Column(Modifier.weight(0.9f)) {
+                Text(tr("Сворачивать", "Collapse"), style = MaterialTheme.typography.labelLarge, color = colors.textPrimary, maxLines = 1)
+                Text(
+                    if (available) tr("раскрытый плеер", "expanded player") else tr("недоступно", "unavailable"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.textSecondary,
+                    maxLines = 1,
+                )
+            }
+            LiquidSegmented(
+                options = listOf(10 to tr("10 с", "10 s"), 20 to tr("20 с", "20 s"), 30 to tr("30 с", "30 s"), 0 to tr("Нет", "Off")),
+                selected = settings.collapseAfterSec,
+                onSelect = { sec -> if (available) LaneApp.prefs.update { it.copy(collapseAfterSec = sec) } },
+                modifier = Modifier.weight(1.5f),
+            )
+        }
+    }
+}
+
+/** Четыре настройки — плитками 2×2, как в пункте управления. */
+@Composable
+private fun Tiles(settings: LaneSettings) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ToggleTile(
+                icon = DuoIcons.Apps,
+                title = tr("Любой плеер", "Any player"),
+                state = if (settings.anyPlayer) tr("Все, кроме поддержанных", "All but supported") else tr("Только SkLane", "SkLane only"),
+                checked = settings.anyPlayer,
+                modifier = Modifier.weight(1f),
+            ) { on -> LaneApp.prefs.update { it.copy(anyPlayer = on) } }
+            ToggleTile(
+                icon = DuoIcons.PauseCircle,
+                title = tr("Прятать на паузе", "Hide when paused"),
+                state = if (settings.hideOnPause) tr("Через 5 с", "After 5 s") else tr("Остров остаётся", "Island stays"),
+                checked = settings.hideOnPause,
+                modifier = Modifier.weight(1f),
+            ) { on -> LaneApp.prefs.update { it.copy(hideOnPause = on) } }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ToggleTile(
+                icon = DuoIcons.Anchor,
+                title = tr("Удерживать", "Keep island"),
+                state = if (settings.continuousAnchor) tr("Беззвучный поток", "Silent stream") else tr("Импульс при старте", "Pulse on start"),
+                checked = settings.continuousAnchor,
+                modifier = Modifier.weight(1f),
+            ) { on -> LaneApp.prefs.update { it.copy(continuousAnchor = on) } }
+            ToggleTile(
+                icon = DuoIcons.Phone,
+                title = tr("Прятать при звонке", "Hide on calls"),
+                state = tr("И в режиме авто", "And in car mode"),
+                checked = settings.quietInCalls,
+                modifier = Modifier.weight(1f),
+            ) { on -> LaneApp.prefs.update { it.copy(quietInCalls = on) } }
+        }
+    }
+}
+
+@Composable
+private fun SetupContent(checks: Checks) {
+    val context = LocalContext.current
+    val colors = LaneTheme.colors
+    ActionRow(
+        icon = DuoIcons.Bell,
+        title = tr("Доступ к уведомлениям", "Notification access"),
+        status = if (checks.listenerAccess) tr("Есть — видим сессию плеера", "Granted — the player's session is visible") else tr("Нужен, чтобы видеть плеер и его обложку", "Needed to see the player and its cover"),
+        readiness = if (checks.listenerAccess) Readiness.Ok else Readiness.Needed,
+        action = tr("Выдать", "Grant"),
+        onAction = { Checks.openListenerSettings(context) },
+    )
+    ActionRow(
+        icon = DuoIcons.Battery,
+        title = tr("Батарея без ограничений", "Unrestricted battery"),
+        status = if (checks.battery) tr("Система не усыпит мост", "The system won't put the bridge to sleep") else tr("Иначе остров пропадёт через пару минут", "Otherwise the island disappears in a few minutes"),
+        readiness = if (checks.battery) Readiness.Ok else Readiness.Needed,
+        action = tr("Снять", "Allow"),
+        onAction = { Checks.openBattery(context) },
+    )
+    ActionRow(
+        icon = DuoIcons.Note,
+        title = "SkLane",
+        status = if (checks.sourceInstalled) tr("Установлен", "Installed") else tr("Не найден — установите плеер", "Not found — install the player"),
+        readiness = if (checks.sourceInstalled) Readiness.Ok else Readiness.Needed,
+        action = null,
+        onAction = { },
+    )
+    ActionRow(
+        icon = DuoIcons.Eye,
+        title = tr("История использования", "Usage access"),
+        status = tr("Остров прячется, пока SkLane открыт", "The island hides while SkLane is open"),
+        readiness = if (checks.usageAccess) Readiness.Ok else Readiness.Optional,
+        action = tr("Выдать", "Grant"),
+        onAction = { Checks.openUsageAccess(context) },
+    )
+    ActionRow(
+        icon = DuoIcons.Power,
+        title = tr("Автозапуск", "Auto-start"),
+        status = tr("Мост поднимется после перезагрузки", "The bridge returns after a reboot"),
+        readiness = Readiness.Optional,
+        action = tr("Открыть", "Open"),
+        onAction = { Checks.openAutostart(context) },
+    )
+    ActionRow(
+        icon = DuoIcons.Layers,
+        title = tr("Два плеера в шторке?", "Two players in the shade?"),
+        status = tr("Скройте уведомления SkLane — управление останется в острове", "Hide SkLane's notifications — controls stay in the island"),
+        readiness = Readiness.Optional,
+        action = tr("Открыть", "Open"),
+        onAction = { Checks.openSourceNotifications(context) },
+    )
+    Text(
+        "v${checks.version} · ${context.packageName}",
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.textTertiary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+    )
+}
+
+@Composable
+private fun CarContent(
+    status: BridgeStatus,
+    settings: LaneSettings,
+    btGranted: Boolean,
+    bonded: List<BondedDevice>,
+    onAskBluetooth: () -> Unit,
+) {
+    val colors = LaneTheme.colors
+    var showAll by remember { mutableStateOf(false) }
+    if (!btGranted) {
+        ActionRow(
+            icon = DuoIcons.Bluetooth,
+            title = tr("Доступ к Bluetooth", "Bluetooth access"),
+            status = tr("Музыка играет в машине, а остров и кнопки громкости телефона ей управляют", "Music plays in the car while the island and the phone's volume keys control it"),
+            readiness = Readiness.Needed,
+            action = tr("Разрешить", "Allow"),
+            onAction = onAskBluetooth,
+        )
+        return
+    }
+    if (bonded.isEmpty()) {
+        ActionRow(
+            icon = DuoIcons.Bluetooth,
+            title = tr("Нет сопряжённых устройств", "No paired devices"),
+            status = tr("Сначала сопрягите телефон с магнитолой по Bluetooth", "Pair the phone with the head unit over Bluetooth first"),
+            readiness = Readiness.Needed,
+            action = null,
+            onAction = { },
+        )
+        return
+    }
+    // Закреплённая — всегда первой; выбранная прячет остальные, пока не нажали «Все».
+    val pinned = settings.carPinned
+    val ordered = bonded.sortedBy { it.address != pinned }
+    val chosen = ordered.filter { it.address == settings.carAddress }.takeIf { it.isNotEmpty() && !showAll }
+    val cars = ordered.filter { it.car || it.address == pinned }
+    val visible = chosen ?: if (showAll || cars.isEmpty()) ordered else cars
+    visible.forEach { device ->
+        val selected = settings.carAddress == device.address
+        DeviceRow(
+            device = device,
+            selected = selected,
+            pinned = pinned == device.address,
+            status = when {
+                !selected -> tr("Нажмите, чтобы выбрать", "Tap to pick")
+                status.car?.connected == true -> tr("На связи", "Connected")
+                else -> tr("Ждём: Bluetooth и LaneIsland Car на ней", "Waiting: Bluetooth and LaneIsland Car on it")
+            },
+            connected = selected && status.car?.connected == true,
+            onSelect = {
+                LaneApp.prefs.update { it.copy(carAddress = if (selected) null else device.address) }
+                showAll = false
+            },
+            onPin = { on -> LaneApp.prefs.update { it.copy(carPinned = if (on) device.address else null) } },
+        )
+    }
+    if (visible.size < bonded.size) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            PillButton(tr("Показать все устройства (${bonded.size})", "Show all devices (${bonded.size})")) { showAll = true }
+        }
+    }
+    if (settings.carAddress != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ToggleTile(
+                icon = DuoIcons.Auto,
+                title = tr("Автоподключение", "Auto-connect"),
+                state = if (settings.carAutoConnect) tr("По Bluetooth", "On Bluetooth") else tr("Только кнопкой", "Button only"),
+                checked = settings.carAutoConnect,
+                modifier = Modifier.weight(1f),
+            ) { on -> LaneApp.prefs.update { it.copy(carAutoConnect = on) } }
+            ToggleTile(
+                icon = DuoIcons.Link,
+                title = tr("Подключить", "Connect"),
+                state = if (status.car?.connected == true) tr("На связи", "Connected") else tr("Сейчас", "Now"),
+                checked = status.car?.connected == true,
+                modifier = Modifier.weight(1f),
+            ) { LaneListener.instance?.connectCarNow() }
+        }
+    }
+    ActionRow(
+        icon = DuoIcons.Share,
+        title = tr("Трек из Lane — в машину", "A track from Lane to the car"),
+        status = tr("В Lane на телефоне: «Поделиться» → «На магнитолу»", "In Lane on the phone: Share → To the head unit"),
+        readiness = Readiness.Optional,
+        action = null,
+        onAction = { },
+    )
+    Text(
+        tr("На магнитоле нужен LaneIsland Car", "The head unit needs LaneIsland Car"),
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.textTertiary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun DeviceRow(
+    device: BondedDevice,
+    selected: Boolean,
+    pinned: Boolean,
+    connected: Boolean,
+    status: String,
+    onSelect: () -> Unit,
+    onPin: (Boolean) -> Unit,
+) {
+    val colors = LaneTheme.colors
+    val bg by animateColorAsState(if (selected) colors.accent.copy(alpha = 0.18f) else colors.card, Motion.snappy(), label = "devBg")
+    val fill = when {
+        connected -> colors.success
+        selected -> colors.accent
+        else -> colors.textTertiary
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .bouncyClickable(pressedScale = 0.97f, onClick = onSelect)
+            .clip(Shapes.Chip)
+            .background(bg)
+            .heightIn(min = 60.dp)
+            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        DuoIcon(if (device.car) DuoIcons.Car else DuoIcons.Bluetooth, colors.textPrimary, accent = fill.copy(alpha = 0.6f), size = 26.dp)
+        Spacer(Modifier.size(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(device.name, style = MaterialTheme.typography.titleMedium, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(status, style = MaterialTheme.typography.labelMedium, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconToggle(DuoIcons.Pin, tr("Закрепить первой в списке", "Pin to the top"), pinned, onPin)
     }
 }
 
@@ -401,6 +589,9 @@ private data class Checks(
     val sourceInstalled: Boolean,
     val version: String,
 ) {
+    /** Без этого мост не работает: доступ к уведомлениям, батарея, сам плеер. */
+    val needed: Int get() = listOf(listenerAccess, battery, sourceInstalled).count { !it }
+
     companion object {
         fun read(context: Context): Checks {
             val pm = context.packageManager

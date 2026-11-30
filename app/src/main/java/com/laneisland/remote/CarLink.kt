@@ -61,13 +61,34 @@ class CarLink(
     private var channel: FrameChannel? = null
     private var connecting = false
     private var stopped = false
+    /** Ответ магнитолы на [open]. Вызывается на потоке моста. */
+    var onOpened: ((Frame.Opened) -> Unit)? = null
+    /** Ссылка, которую отправим, как только подключимся; со временем постановки в очередь. */
+    private var pendingOpen: String? = null
+    private var pendingAt = 0L
+
     /** Попыток подряд без успеха; после [MAX_ATTEMPTS] ждём, пока Bluetooth снова соединится с магнитолой. */
     private var attempts = 0
 
+    /**
+     * Соединён ли телефон с магнитолой по Bluetooth (ACL): `null` — событий ещё не было, тогда
+     * спрашиваем профили. Без него переподключаться бессмысленно — магнитола уехала или спит.
+     */
+    private var aclUp: Boolean? = null
+
     private val connectLater = Runnable { connect() }
+    /** Связь продержалась — следующий обрыв снова начнёт с коротких пауз. */
+    private val stable = Runnable { attempts = 0 }
     private val ping = object : Runnable {
         override fun run() {
-            channel?.send(Frame.Ping)
+            val ch = channel ?: return
+            // Полуоткрытая связь: Bluetooth ещё «соединён», а кадры не идут — закрываем, не дожидаясь ОС.
+            if (ch.idleMs > IDLE_MS) {
+                Log.i(LaneApp.TAG, "car link idle ${ch.idleMs} ms — closing")
+                ch.close()
+                return
+            }
+            ch.send(Frame.Ping)
             handler.postDelayed(this, PING_MS)
         }
     }
@@ -79,11 +100,15 @@ class CarLink(
             when (intent.action) {
                 // Магнитола проснулась и соединилась с телефоном: её приложение поднимется чуть позже —
                 // первая попытка с запасом, дальше по нарастающей.
-                BluetoothDevice.ACTION_ACL_CONNECTED -> if (autoConnect) {
-                    attempts = 0
-                    schedule(FIRST_DELAY_MS)
+                BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                    aclUp = true
+                    if (autoConnect) {
+                        attempts = 0
+                        schedule(FIRST_DELAY_MS)
+                    }
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                    aclUp = false
                     handler.removeCallbacks(connectLater)
                     channel?.close()
                 }
@@ -106,7 +131,7 @@ class CarLink(
         runCatching { context.getSystemService(BluetoothManager::class.java)?.adapter?.closeProfileProxy(profile, proxy) }
     }
 
-    private fun carNearby(device: BluetoothDevice): Boolean = profiles.values.any {
+    private fun carNearby(device: BluetoothDevice): Boolean = aclUp ?: profiles.values.any {
         runCatching { it.getConnectionState(device) == BluetoothProfile.STATE_CONNECTED }.getOrDefault(false)
     }
 
@@ -137,6 +162,7 @@ class CarLink(
         runCatching { context.unregisterReceiver(aclReceiver) }
         handler.removeCallbacks(connectLater)
         handler.removeCallbacks(ping)
+        handler.removeCallbacks(stable)
         channel?.close()
         channel = null
         connector.shutdownNow()
@@ -146,6 +172,24 @@ class CarLink(
     }
 
     fun send(command: Frame.Command): Boolean = channel?.send(command) == true
+
+    /**
+     * Открыть ссылку Lane на магнитоле. `true` — отправлено сразу; `false` — связи нет: ссылка ждёт
+     * подключения, которое начинаем сами. Только на потоке моста.
+     */
+    fun open(url: String): Boolean {
+        if (channel?.send(Frame.Open(url)) == true) return true
+        pendingOpen = url
+        pendingAt = SystemClock.elapsedRealtime()
+        attempts = 0
+        connect()
+        return false
+    }
+
+    /** Ссылка так и не ушла — забыть, чтобы она не открылась неожиданно позже. */
+    fun cancelOpen() {
+        pendingOpen = null
+    }
 
     private fun schedule(delayMs: Long) {
         if (stopped) return
@@ -177,12 +221,7 @@ class CarLink(
                 }
                 if (!ok || socket == null) {
                     runCatching { socket?.close() }
-                    // Магнитола рядом, но приложение на ней ещё не поднялось — или её нет вовсе.
-                    when {
-                        attempts < MAX_ATTEMPTS -> schedule(RETRY_MS[(attempts - 1).coerceIn(0, RETRY_MS.lastIndex)])
-                        // Bluetooth с магнитолой соединён, а приложение на ней не отвечает — пробуем реже, но не бросаем.
-                        carNearby(device) -> schedule(NEARBY_RETRY_MS)
-                    }
+                    retryLater(device)
                     return@post
                 }
                 attach(socket, runCatching { device.name }.getOrNull() ?: address)
@@ -203,12 +242,17 @@ class CarLink(
             },
         )
         channel = ch
-        attempts = 0
+        handler.removeCallbacks(stable)
+        handler.postDelayed(stable, STABLE_MS)
         snapshot = CarSnapshot(connected = true, deviceName = name)
         ch.start("car-link-read")
         ch.send(Frame.Hello(Link.VERSION, "phone"))
         handler.removeCallbacks(ping)
         handler.postDelayed(ping, PING_MS)
+        pendingOpen?.let { url ->
+            pendingOpen = null
+            if (SystemClock.elapsedRealtime() - pendingAt < PENDING_OPEN_MS) ch.send(Frame.Open(url))
+        }
         Log.i(LaneApp.TAG, "car connected: $name")
         onChange()
     }
@@ -216,12 +260,31 @@ class CarLink(
     private fun detached() {
         channel = null
         handler.removeCallbacks(ping)
+        handler.removeCallbacks(stable)
         snapshot = CarSnapshot()
         Log.i(LaneApp.TAG, "car disconnected")
         onChange()
         // Обрыв при живом Bluetooth (магнитола перезапустила приложение) — пробуем вернуться.
-        attempts = 0
-        if (autoConnect) schedule(RETRY_MS[0])
+        // Счётчик не сбрасываем: связь, которая рвётся каждые секунды, не должна долбить магнитолу.
+        if (!autoConnect || stopped) return
+        val device = runCatching {
+            context.getSystemService(BluetoothManager::class.java)?.adapter?.getRemoteDevice(address)
+        }.getOrNull() ?: return
+        retryLater(device)
+    }
+
+    /**
+     * Следующая попытка: пока Bluetooth соединён с магнитолой — с нарастающей паузой, после
+     * [MAX_ATTEMPTS] — раз в минуту. Магнитолы рядом нет — ждём события ACL, ничего не тратя.
+     */
+    private fun retryLater(device: BluetoothDevice) {
+        if (!autoConnect && pendingOpen == null) return
+        if (!carNearby(device)) return
+        if (attempts < MAX_ATTEMPTS) {
+            schedule(RETRY_MS[(attempts - 1).coerceIn(0, RETRY_MS.lastIndex)])
+        } else {
+            schedule(NEARBY_RETRY_MS)
+        }
     }
 
     private fun receive(frame: Frame) {
@@ -242,6 +305,7 @@ class CarLink(
                 snapshot = snapshot.copy(art = bitmap, artKey = frame.trackKey)
                 if (snapshot.now?.track?.key == frame.trackKey) onChange()
             }
+            is Frame.Opened -> onOpened?.invoke(frame)
             is Frame.Hello -> {
                 if (frame.version > Link.VERSION) Log.w(LaneApp.TAG, "car speaks newer protocol ${frame.version}")
             }
@@ -253,8 +317,12 @@ class CarLink(
         private const val PING_MS = 15_000L
         private const val FIRST_DELAY_MS = 4_000L
         private const val MAX_ATTEMPTS = 10
-        private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val CONNECT_TIMEOUT_MS = 10_000L
+        /** Магнитола шлёт кадр раз в 15 с — три пропущенных подряд значат, что связи нет. */
+        private const val IDLE_MS = 45_000L
+        private const val STABLE_MS = 30_000L
         private const val NEARBY_RETRY_MS = 60_000L
+        private const val PENDING_OPEN_MS = 30_000L
         private val RETRY_MS = longArrayOf(3_000, 5_000, 10_000, 20_000, 30_000, 60_000)
 
         fun hasPermission(context: Context) =

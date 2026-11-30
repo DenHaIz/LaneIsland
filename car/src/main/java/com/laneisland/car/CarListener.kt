@@ -46,20 +46,28 @@ class CarListener : NotificationListenerService() {
     private val component by lazy { ComponentName(this, CarListener::class.java) }
 
     private val callback = object : MediaController.Callback() {
-        override fun onMetadataChanged(metadata: MediaMetadata?) = publish()
-        override fun onPlaybackStateChanged(state: PlaybackState?) = publish()
+        override fun onMetadataChanged(metadata: MediaMetadata?) = publishSoon()
+        override fun onPlaybackStateChanged(state: PlaybackState?) = publishSoon()
         override fun onSessionDestroyed() = refresh()
     }
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { refresh() }
     private val volumeReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = publish()
+        override fun onReceive(context: Context, intent: Intent) {
+            // Событие приходит по разу на каждый поток-псевдоним музыки (на Teyes их шесть) — берём только музыку.
+            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, AudioManager.STREAM_MUSIC)
+            if (stream == AudioManager.STREAM_MUSIC) publishSoon()
+        }
     }
+    private val publishNow = Runnable { publish() }
 
-    /** Позиция у телефона расходится с реальной понемногу — раз в 15 с присылаем свежую. */
+    /**
+     * Позиция у телефона расходится с реальной понемногу — раз в 15 с присылаем свежую; заодно
+     * телефон по этим кадрам видит, что связь жива. Без телефона — реже: только сверка источника.
+     */
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            handler.postDelayed(this, TICK_MS)
+            handler.postDelayed(this, if (CarHub.sink != null) TICK_MS else IDLE_TICK_MS)
         }
     }
 
@@ -77,6 +85,13 @@ class CarListener : NotificationListenerService() {
         // Скрытое, но давно стабильное системное событие: громкость поменяли кнопками или на экране.
         registerReceiver(volumeReceiver, IntentFilter(VOLUME_CHANGED), null, handler, RECEIVER_EXPORTED)
         CarHub.commands = { cmd -> handler.post { execute(cmd) } }
+        // Телефон подключился: сразу свежий кадр и снова частый тик — по нему телефон видит, что связь жива.
+        CarHub.republish = {
+            handler.post {
+                handler.removeCallbacks(tick)
+                tick.run()
+            }
+        }
         CarHub.update { it.copy(listenerConnected = true) }
         handler.post(tick)
         LinkService.start(this)
@@ -98,9 +113,15 @@ class CarListener : NotificationListenerService() {
         if (instance !== this) return
         instance = null
         CarHub.commands = null
+        CarHub.republish = null
         val h = handler
         val c = controller
+        // Поток этого экземпляра доработает позже, когда новый уже заведёт свои — берём свои сейчас.
+        val s = seeker
+        val e = exact
         controller = null
+        seeker = null
+        exact = null
         runCatching { sessions.removeOnActiveSessionsChangedListener(sessionsListener) }
         runCatching { unregisterReceiver(volumeReceiver) }
         h.removeCallbacksAndMessages(null)
@@ -108,9 +129,9 @@ class CarListener : NotificationListenerService() {
         thread = null
         h.post {
             c?.unregisterCallback(callback)
-            seeker?.cancel()
-            exact?.release()
-            CarHub.update { it.copy(listenerConnected = false, now = null) }
+            s?.cancel()
+            e?.release()
+            if (instance == null) CarHub.update { it.copy(listenerConnected = false, now = null) }
             t?.quitSafely()
         }
     }
@@ -137,8 +158,16 @@ class CarListener : NotificationListenerService() {
         publish()
     }
 
+    /** Пачку событий (метаданные, состояние, громкость) отдаём одним кадром. */
+    private fun publishSoon() {
+        if (instance !== this) return
+        handler.removeCallbacks(publishNow)
+        handler.postDelayed(publishNow, COALESCE_MS)
+    }
+
     /** Собрать «что играет» и отдать телефону. */
     private fun publish() {
+        handler.removeCallbacks(publishNow)
         if (instance !== this) return
         val c = controller
         val meta = c?.metadata
@@ -212,7 +241,8 @@ class CarListener : NotificationListenerService() {
             else -> return
         }
         // Громкость приходит и широковещательным событием, но не на всех прошивках — отвечаем сразу.
-        handler.postDelayed({ publish() }, 150)
+        handler.removeCallbacks(publishNow)
+        handler.postDelayed(publishNow, 150)
     }
 
     /**
@@ -222,7 +252,11 @@ class CarListener : NotificationListenerService() {
     private fun key(c: MediaController?, code: Int) {
         val down = KeyEvent(KeyEvent.ACTION_DOWN, code)
         val up = KeyEvent(KeyEvent.ACTION_UP, code)
-        if (c != null && c.dispatchMediaButtonEvent(down) && c.dispatchMediaButtonEvent(up)) return
+        // Нажатие уже ушло плееру — второй раз не дублируем, даже если «отпускание» не приняли.
+        if (c != null && c.dispatchMediaButtonEvent(down)) {
+            c.dispatchMediaButtonEvent(up)
+            return
+        }
         audio.dispatchMediaKeyEvent(down)
         audio.dispatchMediaKeyEvent(up)
     }
@@ -238,6 +272,9 @@ class CarListener : NotificationListenerService() {
 
     companion object {
         private const val TICK_MS = 15_000L
+        private const val IDLE_TICK_MS = 60_000L
+        private const val COALESCE_MS = 60L
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val SEND_ART = false
         private const val ART_SIZE = 320
         private const val VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"

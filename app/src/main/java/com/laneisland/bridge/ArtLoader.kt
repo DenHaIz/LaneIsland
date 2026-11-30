@@ -16,7 +16,8 @@ class ArtLoader {
     private val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "lane-art").apply { isDaemon = true } }
     private val cache = LruCache<String, Bitmap>(CACHE_SIZE)
     private val inFlight = HashSet<String>()
-    private val failed = HashSet<String>()
+    /** Неудачные загрузки и когда они были: мобильный интернет в машине пропадает ненадолго. */
+    private val failed = HashMap<String, Long>()
 
     @Synchronized
     fun cached(url: String): Bitmap? = cache.get(url)
@@ -24,13 +25,20 @@ class ArtLoader {
     /** Начать загрузку, если её ещё не было. [onLoaded] вызывается на потоке загрузки. */
     @Synchronized
     fun request(url: String, onLoaded: () -> Unit): Boolean {
-        if (executor.isShutdown || cache.get(url) != null || url in inFlight || url in failed) return false
+        if (executor.isShutdown || cache.get(url) != null || url in inFlight) return false
+        val failedAt = failed[url]
+        if (failedAt != null && android.os.SystemClock.elapsedRealtime() - failedAt < RETRY_FAILED_MS) return false
         inFlight += url
         executor.execute {
             val bitmap = runCatching { download(url) }.getOrNull()
             synchronized(this) {
                 inFlight -= url
-                if (bitmap != null) cache.put(url, bitmap) else failed += url
+                if (bitmap != null) {
+                    cache.put(url, bitmap)
+                    failed.remove(url)
+                } else {
+                    failed[url] = android.os.SystemClock.elapsedRealtime()
+                }
             }
             if (bitmap != null) onLoaded()
         }
@@ -70,6 +78,7 @@ class ArtLoader {
 
     companion object {
         private const val CACHE_SIZE = 24
+        private const val RETRY_FAILED_MS = 60_000L
         private const val TIMEOUT_MS = 5_000
         private const val MAX_BYTES = 8 * 1024 * 1024
 

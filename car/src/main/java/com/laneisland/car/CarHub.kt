@@ -41,6 +41,10 @@ object CarHub {
     @Volatile
     var commands: ((Frame.Command) -> Unit)? = null
 
+    /** Собрать «что играет» заново и отправить: телефон только что подключился. */
+    @Volatile
+    var republish: (() -> Unit)? = null
+
     fun update(transform: (CarStatus) -> CarStatus) {
         do {
             val prev = state.value

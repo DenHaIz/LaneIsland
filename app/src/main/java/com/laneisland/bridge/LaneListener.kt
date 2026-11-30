@@ -25,11 +25,13 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.app.NotificationCompat
 import androidx.core.graphics.drawable.toBitmap
 import com.laneisland.LaneApp
 import com.laneisland.MainActivity
+import com.laneisland.link.Frame
 import com.laneisland.remote.CarLink
 import com.laneisland.remote.RemoteSource
 import com.laneisland.keepalive.KeepAliveService
@@ -75,7 +77,9 @@ class LaneListener : NotificationListenerService() {
     private var artWaitUntil = 0L
     private var lastWebArt: Bitmap? = null
     /** Заменённые сессии, которые доживают [RETIRE_DELAY_MS]. */
-    private val retiring = ArrayList<MirrorSession>()
+    private var retiring = ArrayList<MirrorSession>()
+    /** Был ли у магнитолы трек в прошлом кадре: выбор источника меняется только вместе с этим. */
+    private var carHadTrack = false
     private val syncLater = Runnable { sync() }
     private var expandWatcher: IslandExpandWatcher? = null
     /** Раскрытый плеер долго без нажатий — сворачиваем в капсулу. */
@@ -223,6 +227,8 @@ class LaneListener : NotificationListenerService() {
         remote = null
         val a = anchor
         val m = mirror
+        val r = retiring
+        retiring = ArrayList()
         val o = onScreen
         val w = expandWatcher
         expandWatcher = null
@@ -256,9 +262,10 @@ class LaneListener : NotificationListenerService() {
             w?.stop()
             a?.release()
             m?.release()
-            retiring.forEach { it.discard() }
-            retiring.clear()
-            BridgeState.update { BridgeStatus() }
+            r.forEach { it.discard() }
+            r.clear()
+            // Слушатель мог уже переподключиться — его свежее состояние не затираем.
+            if (instance == null) BridgeState.update { BridgeStatus() }
             t?.quitSafely()
         }
     }
@@ -327,10 +334,9 @@ class LaneListener : NotificationListenerService() {
         car = null
         remote = null
         if (address != null) {
-            val link = CarLink(this, handler, address, settings.carAutoConnect) {
-                publishCar()
-                refresh()
-            }
+            carHadTrack = false
+            val link = CarLink(this, handler, address, settings.carAutoConnect) { onCarChanged() }
+            link.onOpened = ::carOpened
             car = link
             remote = RemoteSource(link)
             link.start()
@@ -338,11 +344,29 @@ class LaneListener : NotificationListenerService() {
         publishCar()
     }
 
+    /**
+     * Кадр от магнитолы приходит на каждое её событие. Источник выбираем заново, только когда у
+     * магнитолы появился или пропал трек; иначе достаточно перенести состояние в остров.
+     */
+    private fun onCarChanged() {
+        publishCar()
+        val has = car?.snapshot?.now?.track != null
+        if (has != carHadTrack) {
+            carHadTrack = has
+            refresh()
+        } else if (source is RemoteSource) {
+            sync()
+        }
+    }
+
     private fun publishCar() {
         val link = car
         val status = when {
             link == null -> null
-            link.snapshot.connected -> CarStatus(connected = true, name = link.snapshot.deviceName)
+            link.snapshot.connected -> {
+                val v = link.snapshot.now?.volume?.takeIf { it.max > 0 }
+                CarStatus(connected = true, name = link.snapshot.deviceName, volume = v?.current ?: -1, volumeMax = v?.max ?: 0)
+            }
             else -> CarStatus(connected = false, name = null)
         }
         BridgeState.update { it.copy(car = status) }
@@ -445,6 +469,8 @@ class LaneListener : NotificationListenerService() {
     private fun newMirror(): MirrorSession = MirrorSession(this, handler).also { m ->
         m.onCommand = { if (expandWatcher?.expanded == true) scheduleCollapse() }
         mirror = m
+        // Слушатель отключили посреди синхронизации — сессию никто не освободит, остался бы лишний остров.
+        if (instance !== this) handler.post { if (mirror === m) mirror = null; m.release() }
     }
 
     fun checkIslandSoon() {
@@ -621,6 +647,62 @@ class LaneListener : NotificationListenerService() {
         return runCatching { context.startActivity(launch) }.isSuccess
     }
 
+    /** Громкость магнитолы ползунком на экране приложения. */
+    fun setCarVolume(value: Int) {
+        handler.post { car?.send(Frame.Command(Frame.VOLUME_SET, value.toLong())) }
+    }
+
+    /** Ссылка из «Поделиться» ждёт ответа магнитолы. */
+    private var sharing: String? = null
+    private val shareTimeout = Runnable {
+        val url = sharing ?: return@Runnable
+        sharing = null
+        val link = car
+        if (link?.snapshot?.connected == true) {
+            toast("Отправлено, но магнитола не ответила — обновите LaneIsland Car", "Sent, but the head unit didn't reply — update LaneIsland Car")
+        } else {
+            link?.cancelOpen()
+            toast("Магнитола не на связи — проверьте Bluetooth и LaneIsland Car на ней", "The head unit isn't reachable — check Bluetooth and LaneIsland Car on it")
+        }
+        Log.i(LaneApp.TAG, "share to car timed out: ${url.take(48)}")
+    }
+
+    /** «Поделиться» → магнитола: открыть ссылку Lane на магнитоле. */
+    fun shareToCar(url: String) {
+        handler.post {
+            val link = car
+            if (link == null) {
+                toast("Сначала выберите магнитолу в LaneIsland", "Pick the head unit in LaneIsland first")
+                return@post
+            }
+            handler.removeCallbacks(shareTimeout)
+            sharing = url
+            if (link.open(url)) {
+                handler.postDelayed(shareTimeout, SHARE_REPLY_MS)
+            } else {
+                toast("Подключаемся к магнитоле…", "Connecting to the head unit…")
+                handler.postDelayed(shareTimeout, SHARE_CONNECT_MS)
+            }
+        }
+    }
+
+    private fun carOpened(result: Frame.Opened) {
+        if (result.url != sharing) return
+        sharing = null
+        handler.removeCallbacks(shareTimeout)
+        when {
+            result.ok && result.reason.isEmpty() -> toast("Открыто в Lane на магнитоле", "Opened in Lane on the head unit")
+            result.ok -> toast("Отправлено — если Lane не открылся, нажмите уведомление на магнитоле", "Sent — if Lane didn't open, tap the notification on the head unit")
+            result.reason == "no_lane" -> toast("На магнитоле нет Lane", "Lane isn't installed on the head unit")
+            else -> toast("Магнитола не открыла ссылку", "The head unit couldn't open the link")
+        }
+    }
+
+    private fun toast(ru: String, en: String) {
+        val text = if (resources.configuration.locales[0].language == "ru") ru else en
+        Handler(mainLooper).post { Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show() }
+    }
+
     /** Кнопка «Подключить» в приложении. */
     fun connectCarNow() {
         handler.post { car?.connectNow() }
@@ -631,11 +713,15 @@ class LaneListener : NotificationListenerService() {
 
     companion object {
         private const val WATCHDOG_MS = 10_000L
+        private const val SHARE_REPLY_MS = 6_000L
+        /** Подключение — до 10 с, плюс ответ магнитолы. */
+        private const val SHARE_CONNECT_MS = 22_000L
         private const val HIDE_AFTER_PAUSE_MS = 5_000L
         private const val ART_WAIT_MS = 1_200L
         private const val HEAL_DELAY_MS = 600L
         private const val HEAL_THROTTLE_MS = 3_000L
         private const val RETIRE_DELAY_MS = 800L
+        private val OWN_UID_MARK = "u/pid:${android.os.Process.myUid()}/"
         private val PLAYER_STATE = Regex("""piid:(\d+).*?state:(\w+)""")
 
         /**
@@ -645,7 +731,10 @@ class LaneListener : NotificationListenerService() {
          */
         private fun mediaPlayerState(c: AudioPlaybackConfiguration): String? {
             if (c.audioAttributes.usage != AudioAttributes.USAGE_MEDIA) return null
-            val m = PLAYER_STATE.find(c.toString()) ?: return null
+            val text = c.toString()
+            // Наш беззвучный трек — не «чужой поток»: иначе толчок вызывал бы следующий толчок.
+            if (text.contains(OWN_UID_MARK)) return null
+            val m = PLAYER_STATE.find(text) ?: return null
             return m.groupValues[1] + ":" + m.groupValues[2]
         }
 

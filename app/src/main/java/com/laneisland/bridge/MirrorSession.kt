@@ -249,9 +249,12 @@ class MirrorSession(context: Context, private val handler: Handler) {
     private inner class Forwarder : MediaSession.Callback() {
         private val controls get() = source?.transportControls
 
+        /** Кто прислал текущую команду: остров, шторка, Android Auto, система (`android`). */
+        private fun caller(): String? = runCatching { session.currentControllerInfo.packageName }.getOrNull()
+
         private fun press(keyCode: Int) {
             onCommand?.invoke()
-            source?.press(keyCode)
+            source?.press(keyCode, CommandOrigin.Session(caller(), key = false))
         }
 
         override fun onPlay() = press(KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -274,7 +277,7 @@ class MirrorSession(context: Context, private val handler: Handler) {
         override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
             val event = mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
             val src = source ?: return super.onMediaButtonEvent(mediaButtonIntent)
-            return if (event != null) src.mediaButton(event) else super.onMediaButtonEvent(mediaButtonIntent)
+            return if (event != null) src.mediaButton(event, CommandOrigin.Session(caller(), key = true)) else super.onMediaButtonEvent(mediaButtonIntent)
         }
     }
 

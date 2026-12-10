@@ -3,6 +3,10 @@ package com.laneisland.bridge
 import android.app.ActivityOptions
 import android.app.KeyguardManager
 import android.app.UiModeManager
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothHeadset
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -10,6 +14,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.MediaMetadata
@@ -33,6 +39,7 @@ import com.laneisland.LaneApp
 import com.laneisland.MainActivity
 import com.laneisland.link.Frame
 import com.laneisland.remote.CarLink
+import com.laneisland.remote.CommandGate
 import com.laneisland.remote.RemoteSource
 import com.laneisland.keepalive.KeepAliveService
 import com.laneisland.keepalive.Rebind
@@ -80,6 +87,11 @@ class LaneListener : NotificationListenerService() {
     private var retiring = ArrayList<MirrorSession>()
     /** Был ли у магнитолы трек в прошлом кадре: выбор источника меняется только вместе с этим. */
     private var carHadTrack = false
+    private var carWasConnected = false
+    /** Команды для магнитолы: системные play/pause телефона в машину не пускаем. Только поток моста. */
+    private val commandGate = CommandGate(SystemClock::elapsedRealtime) {
+        getSystemService(PowerManager::class.java).isInteractive
+    }
     private val syncLater = Runnable { sync() }
     private var expandWatcher: IslandExpandWatcher? = null
     /** Раскрытый плеер долго без нажатий — сворачиваем в капсулу. */
@@ -122,10 +134,62 @@ class LaneListener : NotificationListenerService() {
         }
     }
     private val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { refresh() }
-    private val modeListener = AudioManager.OnModeChangedListener { refresh() }
+    private val modeListener = AudioManager.OnModeChangedListener { mode ->
+        disrupt("audio mode $mode")
+        refresh()
+    }
     private val carReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            // Android Auto включает и выключает автомобильный режим вместе с проекцией.
+            disrupt(if (intent.action == UiModeManager.ACTION_ENTER_CAR_MODE) "car mode on" else "car mode off")
             handler.post { refresh() }
+        }
+    }
+
+    /**
+     * События, после которых система телефона сама шлёт play/pause «текущему плееру» — то есть нам.
+     * Нам они нужны только как отметка времени для [commandGate].
+     */
+    private val disruptionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val reason = when (intent.action) {
+                AudioManager.ACTION_AUDIO_BECOMING_NOISY -> "audio becoming noisy"
+                BluetoothDevice.ACTION_ACL_CONNECTED -> "bt acl connected"
+                BluetoothDevice.ACTION_ACL_DISCONNECTED -> "bt acl disconnected"
+                BluetoothAdapter.ACTION_STATE_CHANGED -> "bt adapter state ${intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)}"
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> "bt a2dp state ${intent.getIntExtra(BluetoothA2dp.EXTRA_STATE, -1)}"
+                BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED -> "bt hfp state ${intent.getIntExtra(BluetoothHeadset.EXTRA_STATE, -1)}"
+                else -> return
+            }
+            disrupt(reason)
+        }
+    }
+
+    /** Аудиовыход появился или пропал (Android Auto, Bluetooth, USB). Первый вызов — просто текущий список. */
+    private var devicesKnown = false
+    private val deviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+            if (!devicesKnown) {
+                devicesKnown = true
+                return
+            }
+            outputs(added)?.let { disrupt("audio output added $it") }
+        }
+
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            outputs(removed)?.let { disrupt("audio output removed $it") }
+        }
+
+        private fun outputs(devices: Array<out AudioDeviceInfo>): String? =
+            devices.filter { it.isSink }.takeIf { it.isNotEmpty() }?.joinToString(",") { "type${it.type}" }
+    }
+
+    /** Отметить встряску для [commandGate]. С любого потока. */
+    private fun disrupt(reason: String) {
+        handler.post {
+            if (instance !== this) return@post
+            commandGate.disrupted(reason)
+            if (source is RemoteSource) Log.i(LaneApp.TAG, "disruption: $reason")
         }
     }
 
@@ -173,6 +237,18 @@ class LaneListener : NotificationListenerService() {
             addAction(UiModeManager.ACTION_EXIT_CAR_MODE)
         }
         registerReceiver(carReceiver, carFilter, null, handler, RECEIVER_NOT_EXPORTED)
+        val disruptionFilter = IntentFilter().apply {
+            addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+        }
+        // События Bluetooth шлёт не system_server, а процесс Bluetooth — как и в CarLink, EXPORTED.
+        registerReceiver(disruptionReceiver, disruptionFilter, null, handler, RECEIVER_EXPORTED)
+        devicesKnown = false
+        audio.registerAudioDeviceCallback(deviceCallback, handler)
 
         // Смена настроек в приложении сразу применяется к острову.
         scope = CoroutineScope(SupervisorJob() + handler.asCoroutineDispatcher()).also { s ->
@@ -252,6 +328,8 @@ class LaneListener : NotificationListenerService() {
         runCatching { audio.removeOnModeChangedListener(modeListener) }
         runCatching { audio.unregisterAudioPlaybackCallback(playbackCallback) }
         runCatching { unregisterReceiver(carReceiver) }
+        runCatching { unregisterReceiver(disruptionReceiver) }
+        runCatching { audio.unregisterAudioDeviceCallback(deviceCallback) }
         // Освобождаем всё на потоке моста — после любой уже начатой синхронизации — и только потом
         // сбрасываем состояние для экрана, чтобы запоздавшая публикация его не перезаписала.
         h.post {
@@ -335,10 +413,11 @@ class LaneListener : NotificationListenerService() {
         remote = null
         if (address != null) {
             carHadTrack = false
+            carWasConnected = false
             val link = CarLink(this, handler, address, settings.carAutoConnect) { onCarChanged() }
             link.onOpened = ::carOpened
             car = link
-            remote = RemoteSource(link)
+            remote = RemoteSource(link, handler, commandGate)
             link.start()
         }
         publishCar()
@@ -350,6 +429,11 @@ class LaneListener : NotificationListenerService() {
      */
     private fun onCarChanged() {
         publishCar()
+        val connected = car?.snapshot?.connected == true
+        if (connected != carWasConnected) {
+            carWasConnected = connected
+            commandGate.disrupted(if (connected) "car link up" else "car link down")
+        }
         val has = car?.snapshot?.now?.track != null
         if (has != carHadTrack) {
             carHadTrack = has
@@ -609,14 +693,14 @@ class LaneListener : NotificationListenerService() {
 
     /** Кнопки на экране приложения — тоже медиа-клавишами, как и команды из острова. */
     fun pressKey(keyCode: Int) {
-        handler.post { source?.press(keyCode) }
+        handler.post { source?.press(keyCode, CommandOrigin.App) }
     }
 
     /** Кнопка гарнитуры: в источник, а если его сейчас нет — напрямую в SkLane. */
     fun dispatchMediaButton(event: KeyEvent) {
         handler.post {
             val c = source
-            if (c != null) c.mediaButton(event) else MediaButtonReceiver.forwardToSource(this, event)
+            if (c != null) c.mediaButton(event, CommandOrigin.Receiver) else MediaButtonReceiver.forwardToSource(this, event)
         }
     }
 

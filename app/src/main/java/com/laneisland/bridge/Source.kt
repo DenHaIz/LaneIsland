@@ -20,15 +20,35 @@ interface Source {
     /** Громкость, которой управляют кнопки телефона, пока в острове этот источник; `null` — своя. */
     val volume: CarVolume?
 
-    /** Кнопка play/pause/next/… — код `KeyEvent.KEYCODE_MEDIA_*`. */
-    fun press(keyCode: Int)
+    /** Кнопка play/pause/next/… — код `KeyEvent.KEYCODE_MEDIA_*`; [origin] — кто её нажал. */
+    fun press(keyCode: Int, origin: CommandOrigin)
     fun seekTo(positionMs: Long)
-    fun mediaButton(event: KeyEvent): Boolean
+    fun mediaButton(event: KeyEvent, origin: CommandOrigin): Boolean
     fun setVolume(value: Int) {}
     fun adjustVolume(direction: Int) {}
     /** Прочие команды сессии (рейтинг, скорость); у удалённого источника их нет. */
     val transportControls: MediaController.TransportControls? get() = null
     fun release() {}
+}
+
+/**
+ * Откуда пришла команда. Для плеера магнитолы это важно: команды, которые система сама шлёт
+ * «текущему плееру» телефона (Android Auto, отключение Bluetooth-устройства), не должны
+ * останавливать музыку в машине.
+ */
+sealed interface CommandOrigin {
+    /** Кнопки на экране LaneIsland. */
+    data object App : CommandOrigin
+
+    /**
+     * Команда сессии-зеркала от контроллера [pkg] (по `MediaSession.getCurrentControllerInfo`):
+     * остров, шторка, экран блокировки, Android Auto, система (`android`).
+     * [key] — пришла медиа-клавишей, а не командой transportControls.
+     */
+    data class Session(val pkg: String?, val key: Boolean) : CommandOrigin
+
+    /** Медиа-клавиша через [MediaButtonReceiver], когда зеркала нет: отправитель неизвестен. */
+    data object Receiver : CommandOrigin
 }
 
 /**
@@ -46,7 +66,7 @@ class LocalSource(val controller: MediaController, handler: Handler) : Source {
     override val volume: CarVolume? get() = null
     override val transportControls: MediaController.TransportControls get() = controller.transportControls
 
-    override fun press(keyCode: Int) {
+    override fun press(keyCode: Int, origin: CommandOrigin) {
         val down = KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
         val up = KeyEvent(KeyEvent.ACTION_UP, keyCode)
         val handled = runCatching { controller.dispatchMediaButtonEvent(down) && controller.dispatchMediaButtonEvent(up) }
@@ -73,7 +93,7 @@ class LocalSource(val controller: MediaController, handler: Handler) : Source {
         seeker.seek(controller, positionMs)
     }
 
-    override fun mediaButton(event: KeyEvent): Boolean = controller.dispatchMediaButtonEvent(event)
+    override fun mediaButton(event: KeyEvent, origin: CommandOrigin): Boolean = controller.dispatchMediaButtonEvent(event)
 
     override fun release() = seeker.cancel()
 }

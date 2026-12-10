@@ -77,6 +77,19 @@ sealed interface Frame {
         const val VOLUME_SET = 7
         /** [Command.arg] — направление: −1, +1. */
         const val VOLUME_ADJUST = 8
+
+        /** Название команды для журнала. */
+        fun commandName(code: Int): String = when (code) {
+            PLAY -> "PLAY"
+            PAUSE -> "PAUSE"
+            NEXT -> "NEXT"
+            PREVIOUS -> "PREVIOUS"
+            STOP -> "STOP"
+            SEEK -> "SEEK"
+            VOLUME_SET -> "VOLUME_SET"
+            VOLUME_ADJUST -> "VOLUME_ADJUST"
+            else -> "#$code"
+        }
     }
 }
 

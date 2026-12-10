@@ -23,6 +23,7 @@ import com.laneisland.link.CarTrack
 import com.laneisland.link.CarVolume
 import com.laneisland.link.Frame
 import com.laneisland.link.ExactSeek
+import com.laneisland.link.RepeatFilter
 import com.laneisland.link.SeekByKeys
 import java.io.ByteArrayOutputStream
 
@@ -40,6 +41,8 @@ class CarListener : NotificationListenerService() {
     private var lastArtKey: String? = null
     private var lastArtId: Int? = null
     private val labels = HashMap<String, String>()
+    /** play/pause/stop, пришедшие пачкой (повтор с телефона или задержка в Bluetooth), выполняем один раз. */
+    private val repeats = RepeatFilter(REPEAT_MS)
 
     private val sessions by lazy { getSystemService(MediaSessionManager::class.java) }
     private val audio by lazy { getSystemService(AudioManager::class.java) }
@@ -213,6 +216,16 @@ class CarListener : NotificationListenerService() {
 
     private fun execute(cmd: Frame.Command) {
         val c = controller
+        // Журнал каждой команды телефона: так видно, что именно пришло, даже если плеер её не принял.
+        val name = Frame.commandName(cmd.code)
+        if (cmd.code in IDEMPOTENT) {
+            val repeat = repeats.repeatOf(cmd.code, SystemClock.elapsedRealtime())
+            if (repeat != null) {
+                Log.i(CarApp.TAG, "command $name: dropped, repeat after $repeat ms")
+                return
+            }
+        }
+        Log.i(CarApp.TAG, "command $name${if (cmd.arg != 0L) " ${cmd.arg}" else ""} → ${c?.packageName ?: "system"}")
         when (cmd.code) {
             Frame.PLAY -> key(c, KeyEvent.KEYCODE_MEDIA_PLAY)
             Frame.PAUSE -> key(c, KeyEvent.KEYCODE_MEDIA_PAUSE)
@@ -274,6 +287,10 @@ class CarListener : NotificationListenerService() {
         private const val TICK_MS = 15_000L
         private const val IDLE_TICK_MS = 60_000L
         private const val COALESCE_MS = 60L
+        /** Повтор той же команды быстрее этого — не нажатие человека. */
+        private const val REPEAT_MS = 300L
+        /** Команды, повтор которых ничего не меняет — их можно смело отбрасывать. */
+        private val IDEMPOTENT = setOf(Frame.PLAY, Frame.PAUSE, Frame.STOP)
         private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
         private const val SEND_ART = false
         private const val ART_SIZE = 320
